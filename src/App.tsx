@@ -1,9 +1,11 @@
 import type { User } from 'firebase/auth';
 import {
   Castle,
+  Crown,
   Globe,
   ScrollText,
   ShieldAlert,
+  Store,
   Swords,
   Users,
   X,
@@ -13,12 +15,15 @@ import { AdminPanelView } from './components/AdminPanelView';
 import { AiAdvisorModal } from './components/AiAdvisorModal';
 import { AllianceView } from './components/AllianceView';
 import { CitadelView } from './components/CitadelView';
+import { ImperialHallView } from './components/ImperialHallView';
+import { ImperialStoreModal } from './components/ImperialStoreModal';
 import { LegionsView } from './components/LegionsView';
 import { LiveBattleDrawer } from './components/LiveBattleDrawer';
 import { LobbyModal } from './components/LobbyModal';
 import { ReportsView } from './components/ReportsView';
 import { ResourceRibbon } from './components/ResourceRibbon';
 import { GameViewTab, TopCommandBar } from './components/TopCommandBar';
+import { TradeCenterView } from './components/TradeCenterView';
 import { WorldMapCanvas } from './components/WorldMapCanvas';
 import { useGameSocket } from './hooks/useGameSocket';
 import {
@@ -47,6 +52,7 @@ export default function App() {
   const [battleModalOpen, setBattleModalOpen] = useState(false);
   const [selectedBattleId, setSelectedBattleId] = useState<string | null>(null);
   const [aiAdvisorOpen, setAiAdvisorOpen] = useState(false);
+  const [storeOpen, setStoreOpen] = useState(false);
 
   const [authUser, setAuthUser] = useState<User | null>(null);
 
@@ -174,7 +180,7 @@ export default function App() {
   }
 
   const activeMarchCount = snapshot.marches.filter((m) => m.empireId === playerEmpire.id).length;
-  const maxMarches = 2 + Math.floor(playerEmpire.buildings.keep.level / 3);
+  const maxMarches = 2 + Math.floor(playerEmpire.buildings.keep.level / 2);
   const unresolvedBattles = snapshot.battles.filter((b) => !b.resolved);
 
   const mobileNavItems: Array<{
@@ -185,7 +191,9 @@ export default function App() {
     { id: 'citadel', label: 'Citadel', icon: Castle },
     { id: 'map', label: 'Map', icon: Globe },
     { id: 'legions', label: 'Legions', icon: Swords },
+    { id: 'trade', label: 'Trade', icon: Store },
     { id: 'alliance', label: 'Alliance', icon: Users },
+    { id: 'imperial', label: 'Imperial', icon: Crown },
     { id: 'reports', label: 'Reports', icon: ScrollText },
   ];
   if (isAdminUser) {
@@ -198,8 +206,10 @@ export default function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         activeBattleCount={unresolvedBattles.length}
+        diamonds={playerEmpire.diamonds}
         isAdminUser={isAdminUser}
         isAdminEmpire={playerEmpire.isAdminEmpire}
+        onOpenStore={() => setStoreOpen(true)}
         onOpenLiveBattles={() => setBattleModalOpen(true)}
         onOpenAiAdvisor={() => setAiAdvisorOpen(true)}
         onReturnLobby={() => {
@@ -219,6 +229,7 @@ export default function App() {
         muted={muted}
         syncedEmail={authUser?.email ?? null}
         onToggleMute={handleToggleMute}
+        onOpenStore={() => setStoreOpen(true)}
       />
 
       <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -236,6 +247,11 @@ export default function App() {
             onChooseClass={actions.chooseClass}
             onClaimQuest={actions.claimQuest}
             onToggleAutoPilot={actions.toggleAutoPilot}
+            onHealWounded={actions.healWoundedTroops}
+            onBuildWallTraps={actions.buildWallTraps}
+            onActivateShield={actions.activateShield}
+            onOpenStore={() => setStoreOpen(true)}
+            onOpenTradeCenter={() => setActiveTab('trade')}
             onOpenAiAdvisor={() => setAiAdvisorOpen(true)}
             onGoToMap={() => setActiveTab('map')}
           />
@@ -252,6 +268,9 @@ export default function App() {
               setSelectedBattleId(battleId);
               setBattleModalOpen(true);
             }}
+            onTeleport={actions.teleportEmpire}
+            onActivateShield={actions.activateShield}
+            onOpenTradeCenter={() => setActiveTab('trade')}
           />
         )}
 
@@ -264,6 +283,18 @@ export default function App() {
             onEmpowerDragon={actions.empowerDragon}
             onSwitchDragonAspect={actions.switchDragonAspect}
             onActivateDragonShout={actions.activateDragonShout}
+            onCraftGear={actions.craftGear}
+          />
+        )}
+
+        {activeTab === 'trade' && (
+          <TradeCenterView
+            snapshot={snapshot}
+            playerEmpire={playerEmpire}
+            onExchangeResources={actions.exchangeResources}
+            onPostOffer={actions.postTradeOffer}
+            onAcceptOffer={actions.acceptTradeOffer}
+            onCancelOffer={actions.cancelTradeOffer}
           />
         )}
 
@@ -276,6 +307,15 @@ export default function App() {
             onLeaveAlliance={actions.leaveAlliance}
             onJoinRally={actions.joinRally}
             onSendChat={actions.sendChat}
+          />
+        )}
+
+        {activeTab === 'imperial' && (
+          <ImperialHallView
+            snapshot={snapshot}
+            playerEmpire={playerEmpire}
+            onIssueDecree={actions.issueEmperorDecree}
+            onPlaceBounty={actions.placeBounty}
           />
         )}
 
@@ -295,8 +335,7 @@ export default function App() {
       {/* Dedicated Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Empire Navigation"
-        className="md:hidden h-14 bg-[#0B0D12] border-t border-[#D4AF37]/25 grid shrink-0 z-40"
-        style={{ gridTemplateColumns: `repeat(${mobileNavItems.length}, minmax(0, 1fr))` }}
+        className="md:hidden h-14 bg-[#0B0D12] border-t border-[#D4AF37]/25 flex items-stretch overflow-x-auto no-scrollbar shrink-0 z-40"
       >
         {mobileNavItems.map((item) => {
           const Icon = item.icon;
@@ -306,7 +345,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+              className={`flex-1 min-w-[54px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
                 active
                   ? 'text-[#D4AF37] bg-[#151A24]'
                   : item.id === 'admin'
@@ -320,6 +359,20 @@ export default function App() {
           );
         })}
       </nav>
+
+      {storeOpen && (
+        <ImperialStoreModal
+          empire={playerEmpire}
+          onClose={() => setStoreOpen(false)}
+          onBuyItem={actions.buyShopItem}
+          onActivateShield={actions.activateShield}
+          onRandomTeleport={() => {
+            actions.teleportEmpire({ mode: 'random' });
+            setStoreOpen(false);
+            setActiveTab('map');
+          }}
+        />
+      )}
 
       {aiAdvisorOpen && (
         <AiAdvisorModal

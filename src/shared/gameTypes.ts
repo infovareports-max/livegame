@@ -10,6 +10,8 @@ export type BuildingId =
   | 'academy'
   | 'allianceHall'
   | 'watchtower'
+  | 'tradeCenter'
+  | 'hospital'
   | 'barracks'
   | 'stables'
   | 'archery'
@@ -42,13 +44,16 @@ export type SkillRange = 'Short' | 'Medium' | 'Long';
 export type EmpireClass = 'none' | 'farmer' | 'raider' | 'trader';
 export type DragonAspect = 'fire' | 'ice';
 export type DragonShoutType = 'wyrmfire_fury' | 'glacial_bastion' | 'sky_terror';
+export type BiomeId = 'frost' | 'ashfire' | 'emerald' | 'heartland';
 
 export type MissionType =
   | 'ATTACK'
   | 'GATHER'
   | 'SCOUT'
   | 'RALLY_STRIKE'
-  | 'REINFORCE';
+  | 'REINFORCE'
+  | 'TRADE_CARAVAN'
+  | 'BOSS_STRIKE';
 
 export type TileType =
   | 'PLAINS'
@@ -58,10 +63,31 @@ export type TileType =
   | 'IRON_NODE'
   | 'GOLD_NODE'
   | 'SANCTUARY'
+  | 'TRADE_OUTPOST'
   | 'IMPERIAL_THRONE';
 
 export type ResourceBag = Record<ResourceType, number>;
 export type TroopBag = Record<TroopType, number>;
+
+export interface EmpireInventory {
+  targetedTeleports: number;
+  randomTeleports: number;
+  shields8h: number;
+  shields24h: number;
+  speedups: number;
+}
+
+export interface WallTrapBag {
+  caltrops: number;
+  fireOil: number;
+  ballistae: number;
+}
+
+export interface ForgedGearState {
+  weaponLevel: number;
+  armorLevel: number;
+  relicLevel: number;
+}
 
 export interface BuildingState {
   id: BuildingId;
@@ -101,13 +127,23 @@ export interface Empire {
   empireClass: EmpireClass;
   resources: ResourceBag;
   productionRates: ResourceBag; // per second
+  diamonds: number;
+  starterDiamondsGranted: boolean;
+  shieldUntil: number;
+  inventory: EmpireInventory;
   scrolls: number; // Tavern recruitment scrolls
   crystals: number; // Dragon crystals
   medals: number; // Wisdom medals for hero promotions
+  relicShards: number; // Dropped by World Boss Dragons for Forge Relics
+  honorPoints: number;
+  bossDamageTotal: number;
   buildings: Record<BuildingId, BuildingState>;
   research: Record<TechId, number>;
   activeResearch: { techId: TechId; finishAt: number } | null;
   troops: TroopBag;
+  woundedTroops: TroopBag;
+  wallTraps: WallTrapBag;
+  forgedGear: ForgedGearState;
   heroes: Record<HeroId, HeroState>;
   dragon: DragonState;
   allianceId: string | null;
@@ -128,13 +164,23 @@ export interface SavedProfilePayload {
   keepLevel: number;
   powerScore: number;
   kills: number;
+  diamonds: number;
+  starterDiamondsGranted: boolean;
+  shieldUntil: number;
   scrolls: number;
   crystals: number;
   medals: number;
+  relicShards: number;
+  honorPoints: number;
+  bossDamageTotal: number;
   dragonLevel: number;
   dragonAspect: DragonAspect;
   resources: ResourceBag;
   troops: TroopBag;
+  woundedTroops: TroopBag;
+  wallTraps: WallTrapBag;
+  inventory: EmpireInventory;
+  forgedGear: ForgedGearState;
   buildingLevels: Record<string, number>;
   researchLevels: Record<string, number>;
   unlockedHeroes: string[];
@@ -156,9 +202,11 @@ export interface AiAccessRequestRecord {
 export interface AdminEmpireMutation {
   addResources?: Partial<ResourceBag>;
   setResources?: Partial<ResourceBag>;
+  addDiamonds?: number;
   addScrolls?: number;
   addCrystals?: number;
   addMedals?: number;
+  addRelicShards?: number;
   addTroops?: Partial<TroopBag>;
   setTroops?: Partial<TroopBag>;
   keepLevel?: number;
@@ -166,6 +214,7 @@ export interface AdminEmpireMutation {
   dragonAspect?: DragonAspect;
   unlockAllHeroes?: boolean;
   repairWalls?: boolean;
+  grantShieldHours?: number;
   autoPilot?: boolean;
   triggerAutoStep?: boolean;
 }
@@ -203,6 +252,7 @@ export interface March {
   troops: TroopBag;
   cargo: ResourceBag;
   rallyId: string | null;
+  bossId?: string | null;
 }
 
 export interface Rally {
@@ -317,6 +367,62 @@ export interface ChatMessage {
   text: string;
 }
 
+export interface TradeOffer {
+  id: string;
+  sellerEmpireId: string;
+  sellerName: string;
+  sellerX: number;
+  sellerY: number;
+  offerResource: ResourceType;
+  offerAmount: number;
+  wantResource: ResourceType;
+  wantAmount: number;
+  createdAt: number;
+}
+
+export interface WorldBoss {
+  id: string;
+  name: string;
+  aspect: DragonAspect;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  level: number;
+  rewardDiamonds: number;
+  rewardRelicShards: number;
+  spawnedAt: number;
+}
+
+export interface ActiveWeatherZone {
+  id: string;
+  kind: 'frost_blizzard' | 'ashfire_storm';
+  label: string;
+  x: number;
+  y: number;
+  radius: number;
+  expiresAt: number;
+}
+
+export interface BountyContract {
+  id: string;
+  targetEmpireId: string;
+  targetName: string;
+  placedByEmpireId: string;
+  placedByName: string;
+  rewardGold: number;
+  createdAt: number;
+}
+
+export interface EmperorDecree {
+  id: string;
+  type: 'harvest_festival' | 'imperial_tax' | 'forced_march';
+  title: string;
+  description: string;
+  issuedBy: string;
+  expiresAt: number;
+}
+
 export interface RealmSnapshot {
   roomId: string;
   serverTime: number;
@@ -327,6 +433,11 @@ export interface RealmSnapshot {
   rallies: Rally[];
   battles: ActiveBattle[];
   alliances: Alliance[];
+  tradeOffers: TradeOffer[];
+  worldBosses: WorldBoss[];
+  weatherZones: ActiveWeatherZone[];
+  bounties: BountyContract[];
+  activeDecree: EmperorDecree | null;
   chat: ChatMessage[];
   reports: BattleReport[];
   scoutReports: ScoutReport[];
@@ -344,8 +455,26 @@ export interface RoomSummary {
 // Static Definitions & Balance Formulas
 // ============================================================================
 
-export const MAP_SIZE = 96;
+export const MAP_SIZE = 1000; // 1 km × 1 km (1 unit = 1m)
+export const THRONE_COORD = 500;
+export const STARTING_DIAMONDS = 1000;
 export const ADMIN_EMAIL = 'infovareports@gmail.com';
+
+export function getBiomeAt(x: number, y: number): BiomeId {
+  const dx = x - THRONE_COORD;
+  const dy = y - THRONE_COORD;
+  if (Math.hypot(dx, dy) < 130) return 'heartland';
+  if (y < 420 && x < 580) return 'frost';
+  if (x >= 560 && y >= 320) return 'ashfire';
+  return 'emerald';
+}
+
+export function getBiomeLabel(biome: BiomeId): string {
+  if (biome === 'heartland') return 'Imperial Heartland';
+  if (biome === 'frost') return 'Glacial Frostlands';
+  if (biome === 'ashfire') return 'Ashen Wyrmlands';
+  return 'Emerald Valleys';
+}
 
 export const BANNER_COLORS = [
   { id: 'gold', label: 'Imperial Gold', hex: '#D4AF37' },
@@ -375,6 +504,124 @@ export const ARTWORK_PATHS = {
   mapCastle: '/src/assets/images/map_castle_emblem_1795845419040.jpg',
 } as const;
 
+export type ShopItemId =
+  | 'targeted_teleport'
+  | 'random_teleport'
+  | 'shield_8h'
+  | 'shield_24h'
+  | 'resource_chest'
+  | 'speedup_pack'
+  | 'tavern_scroll'
+  | 'dragon_crystals'
+  | 'heal_pack';
+
+export interface ShopItemConfig {
+  id: ShopItemId;
+  name: string;
+  category: 'relocation' | 'resources' | 'warfare';
+  priceDiamonds: number;
+  summary: string;
+}
+
+export const SHOP_ITEMS: ShopItemConfig[] = [
+  {
+    id: 'targeted_teleport',
+    name: 'Targeted Citadel Teleport',
+    category: 'relocation',
+    priceDiamonds: 250,
+    summary: 'Relocate your Citadel to any open coordinate across the 1 km × 1 km map.',
+  },
+  {
+    id: 'random_teleport',
+    name: 'Random Realm Teleport',
+    category: 'relocation',
+    priceDiamonds: 120,
+    summary: 'Instantly warp your Citadel to an open tactical sector in the realm.',
+  },
+  {
+    id: 'shield_8h',
+    name: '8-Hour Peace Shield',
+    category: 'relocation',
+    priceDiamonds: 150,
+    summary: 'Raises a visible 3D Imperial Barrier protecting your Citadel from enemy sieges for 8 hours.',
+  },
+  {
+    id: 'shield_24h',
+    name: '24-Hour Peace Shield',
+    category: 'relocation',
+    priceDiamonds: 380,
+    summary: 'Raises an extended 24-hour glowing dome shield around your Citadel walls.',
+  },
+  {
+    id: 'resource_chest',
+    name: 'Imperial Supply Chest',
+    category: 'resources',
+    priceDiamonds: 100,
+    summary: 'Grants +2,500 Food, +2,500 Timber, +2,000 Iron, and +1,800 Gold immediately.',
+  },
+  {
+    id: 'speedup_pack',
+    name: 'Royal Construction Speedup',
+    category: 'resources',
+    priceDiamonds: 80,
+    summary: 'Adds +1 Speedup Token to instantly finish active upgrades or hasten timers.',
+  },
+  {
+    id: 'tavern_scroll',
+    name: 'Tavern Hero Scroll',
+    category: 'warfare',
+    priceDiamonds: 140,
+    summary: 'Grants +1 Recruitment Scroll to summon Rare, Epic, or Legendary Heroes.',
+  },
+  {
+    id: 'dragon_crystals',
+    name: 'Wyrm Crystal Cache',
+    category: 'warfare',
+    priceDiamonds: 160,
+    summary: 'Grants +35 Dragon Crystals & +25 Wisdom Medals for Wyrm Shouts and promotions.',
+  },
+  {
+    id: 'heal_pack',
+    name: 'Field Surgeon Relief',
+    category: 'warfare',
+    priceDiamonds: 110,
+    summary: 'Instantly heals all wounded troops in your Citadel Hospital and restores +800 Wall HP.',
+  },
+];
+
+export const TRAP_CONFIGS = {
+  caltrops: {
+    id: 'caltrops' as const,
+    name: 'Iron Caltrops',
+    effect: 'Shreds charging Cavalry & Infantry before walls',
+    cost: { food: 10, timber: 20, iron: 35, gold: 15 },
+    power: 16,
+  },
+  fireOil: {
+    id: 'fireOil' as const,
+    name: 'Wyrmfire Oil',
+    effect: 'Pours blazing pitch on besieging Infantry frontlines',
+    cost: { food: 15, timber: 35, iron: 20, gold: 25 },
+    power: 22,
+  },
+  ballistae: {
+    id: 'ballistae' as const,
+    name: 'Rampart Ballistae',
+    effect: 'Heavy bolts that snipe Siege Rams & Longbowmen',
+    cost: { food: 10, timber: 55, iron: 45, gold: 35 },
+    power: 32,
+  },
+};
+
+export function getGearCraftCost(currentLevel: number): { gold: number; iron: number; relicShards: number } {
+  const mult = Math.pow(1.45, currentLevel);
+  return {
+    gold: Math.round(350 * mult),
+    iron: Math.round(300 * mult),
+    relicShards: Math.max(2, Math.round(3 * (currentLevel + 1))),
+  };
+}
+
 export interface BuildingConfig {
   id: BuildingId;
   name: string;
@@ -384,7 +631,6 @@ export interface BuildingConfig {
   baseCost: ResourceBag;
   baseBuildSeconds: number;
   effectPerLevel: string;
-  // Percentage coordinates on the Inside-Castle aerial city map
   mapPos: { x: number; y: number };
 }
 
@@ -398,7 +644,7 @@ export const BUILDING_CONFIGS: Record<BuildingId, BuildingConfig> = {
     baseCost: { food: 180, timber: 220, iron: 160, gold: 120 },
     baseBuildSeconds: 7,
     effectPerLevel: '+600 Wall HP & unlocks max building tiers',
-    mapPos: { x: 52, y: 52 },
+    mapPos: { x: 52, y: 50 },
   },
   eyrie: {
     id: 'eyrie',
@@ -442,7 +688,7 @@ export const BUILDING_CONFIGS: Record<BuildingId, BuildingConfig> = {
     baseCost: { food: 110, timber: 140, iron: 110, gold: 120 },
     baseBuildSeconds: 6,
     effectPerLevel: 'Amplifies Farmer, Raider, or Trader class mastery',
-    mapPos: { x: 41, y: 72 },
+    mapPos: { x: 41, y: 74 },
   },
   allianceHall: {
     id: 'allianceHall',
@@ -453,18 +699,40 @@ export const BUILDING_CONFIGS: Record<BuildingId, BuildingConfig> = {
     baseCost: { food: 120, timber: 160, iron: 120, gold: 110 },
     baseBuildSeconds: 6,
     effectPerLevel: '+15% Rally capacity & coalition speed',
-    mapPos: { x: 49, y: 84 },
+    mapPos: { x: 49, y: 86 },
   },
   watchtower: {
     id: 'watchtower',
     name: 'Watchtower',
     district: 'core',
-    description: 'Detects incoming hostile marches early and bolsters Citadel garrison defense.',
+    description: 'Detects incoming hostile marches early, constructs Wall Defense Traps, and bolsters defense.',
     maxLevel: 20,
     baseCost: { food: 100, timber: 140, iron: 110, gold: 80 },
     baseBuildSeconds: 5,
-    effectPerLevel: '+8% Citadel defense & scout accuracy',
+    effectPerLevel: '+8% Citadel defense & Wall Traps capacity',
     mapPos: { x: 11, y: 56 },
+  },
+  tradeCenter: {
+    id: 'tradeCenter',
+    name: 'Trade Center',
+    district: 'economy',
+    description: 'Exchange Food, Timber, Iron, and Gold with improved rates and dispatch P2P Trade Caravans.',
+    maxLevel: 20,
+    baseCost: { food: 120, timber: 160, iron: 110, gold: 130 },
+    baseBuildSeconds: 5,
+    effectPerLevel: 'Reduces market exchange tax & unlocks Trade Caravans',
+    mapPos: { x: 66, y: 61 },
+  },
+  hospital: {
+    id: 'hospital',
+    name: 'Citadel Hospital',
+    district: 'military',
+    description: 'Recovers up to 45% of battle casualties as wounded troops ready to be healed back into service.',
+    maxLevel: 20,
+    baseCost: { food: 130, timber: 140, iron: 120, gold: 100 },
+    baseBuildSeconds: 5,
+    effectPerLevel: '+3% Casualty Recovery & lowers healing cost',
+    mapPos: { x: 35, y: 59 },
   },
   barracks: {
     id: 'barracks',
@@ -497,7 +765,7 @@ export const BUILDING_CONFIGS: Record<BuildingId, BuildingConfig> = {
     baseCost: { food: 100, timber: 150, iron: 90, gold: 70 },
     baseBuildSeconds: 5,
     effectPerLevel: '+10% Archer & Siege output',
-    mapPos: { x: 19, y: 41 },
+    mapPos: { x: 19, y: 39 },
   },
   granary: {
     id: 'granary',
@@ -508,7 +776,7 @@ export const BUILDING_CONFIGS: Record<BuildingId, BuildingConfig> = {
     baseCost: { food: 70, timber: 110, iron: 60, gold: 40 },
     baseBuildSeconds: 4,
     effectPerLevel: '+8 Food/sec production',
-    mapPos: { x: 24, y: 72 },
+    mapPos: { x: 22, y: 74 },
   },
   lumberyard: {
     id: 'lumberyard',
@@ -541,7 +809,7 @@ export const BUILDING_CONFIGS: Record<BuildingId, BuildingConfig> = {
     baseCost: { food: 110, timber: 110, iron: 100, gold: 60 },
     baseBuildSeconds: 5,
     effectPerLevel: '+6 Gold/sec production',
-    mapPos: { x: 73, y: 74 },
+    mapPos: { x: 75, y: 76 },
   },
 };
 
@@ -849,6 +1117,7 @@ export interface SovereignQuest {
   crystals: number;
   medals: number;
   gold: number;
+  diamonds: number;
 }
 
 export const SOVEREIGN_QUESTS: SovereignQuest[] = [
@@ -856,51 +1125,56 @@ export const SOVEREIGN_QUESTS: SovereignQuest[] = [
     id: 'q_keep_2',
     title: 'Raise the Citadel Keep',
     description: 'Upgrade your Castle Keep to Level 2 or higher.',
-    rewardText: '+2 Scrolls · +25 Crystals · +200 Gold',
+    rewardText: '+2 Scrolls · +25 Crystals · +100 Diamonds',
     scrolls: 2,
     crystals: 25,
     medals: 10,
     gold: 200,
+    diamonds: 100,
   },
   {
     id: 'q_class',
     title: 'Choose Your Sovereign Class',
     description: 'Select Farmer, Raider, or Trader at the Class Guild.',
-    rewardText: '+2 Scrolls · +20 Medals · +250 Gold',
+    rewardText: '+2 Scrolls · +20 Medals · +100 Diamonds',
     scrolls: 2,
     crystals: 15,
     medals: 20,
     gold: 250,
+    diamonds: 100,
   },
   {
     id: 'q_army_400',
     title: 'Assemble an Imperial Legion',
     description: 'Reach 400+ total troops in your Citadel garrison.',
-    rewardText: '+3 Scrolls · +30 Crystals · +300 Gold',
+    rewardText: '+3 Scrolls · +30 Crystals · +150 Diamonds',
     scrolls: 3,
     crystals: 30,
     medals: 25,
     gold: 300,
+    diamonds: 150,
   },
   {
     id: 'q_dragon_2',
     title: 'Awaken the Wyrm',
     description: 'Empower your War Dragon to Tier 2 at the Dragon Altar.',
-    rewardText: '+3 Scrolls · +40 Crystals · +350 Gold',
+    rewardText: '+3 Scrolls · +40 Crystals · +150 Diamonds',
     scrolls: 3,
     crystals: 40,
     medals: 30,
     gold: 350,
+    diamonds: 150,
   },
   {
     id: 'q_heroes_3',
     title: 'Council of Heroes',
     description: 'Unlock at least 3 Hero Commanders via The Tavern or direct recruitment.',
-    rewardText: '+4 Scrolls · +50 Medals · +500 Gold',
+    rewardText: '+4 Scrolls · +50 Medals · +200 Diamonds',
     scrolls: 4,
     crystals: 35,
     medals: 50,
     gold: 500,
+    diamonds: 200,
   },
 ];
 
@@ -955,6 +1229,11 @@ export function totalTroops(bag: TroopBag): number {
   return bag.infantry + bag.cavalry + bag.archers + bag.siege;
 }
 
+export function getTradeExchangeRatio(tradeCenterLevel: number, empireClass: EmpireClass): number {
+  const base = 0.72 + Math.min(0.22, tradeCenterLevel * 0.015);
+  return Math.min(0.96, base + (empireClass === 'trader' ? 0.08 : 0));
+}
+
 // ============================================================================
 // WebSocket Protocol Contracts
 // ============================================================================
@@ -974,7 +1253,7 @@ export type ClientWsMessage =
       };
     }
   | { type: 'building:upgrade'; payload: { buildingId: BuildingId } }
-  | { type: 'building:instant'; payload: { buildingId: BuildingId } }
+  | { type: 'building:instant'; payload: { buildingId: BuildingId; useSpeedup?: boolean } }
   | { type: 'troop:train'; payload: { troopType: TroopType; count: number } }
   | { type: 'tech:research'; payload: { techId: TechId } }
   | { type: 'hero:recruit'; payload: { heroId: HeroId } }
@@ -982,6 +1261,38 @@ export type ClientWsMessage =
   | { type: 'hero:upgrade'; payload: { heroId: HeroId } }
   | { type: 'empire:choose_class'; payload: { empireClass: EmpireClass } }
   | { type: 'empire:toggle_autopilot'; payload: { enabled: boolean } }
+  | {
+      type: 'empire:teleport';
+      payload: { mode: 'targeted' | 'random'; targetX?: number; targetY?: number };
+    }
+  | {
+      type: 'empire:activate_shield';
+      payload: { duration: '8h' | '24h'; useInventory: boolean };
+    }
+  | { type: 'shop:buy'; payload: { itemId: ShopItemId; quantity: number } }
+  | {
+      type: 'trade:exchange';
+      payload: { fromResource: ResourceType; toResource: ResourceType; amount: number };
+    }
+  | {
+      type: 'trade:post_offer';
+      payload: {
+        offerResource: ResourceType;
+        offerAmount: number;
+        wantResource: ResourceType;
+        wantAmount: number;
+      };
+    }
+  | { type: 'trade:accept_offer'; payload: { offerId: string } }
+  | { type: 'trade:cancel_offer'; payload: { offerId: string } }
+  | { type: 'hospital:heal'; payload: { troopType: TroopType | 'all' } }
+  | { type: 'traps:build'; payload: { trapType: keyof WallTrapBag; count: number } }
+  | { type: 'gear:craft'; payload: { slot: 'weapon' | 'armor' | 'relic' } }
+  | {
+      type: 'imperial:decree';
+      payload: { decreeType: 'harvest_festival' | 'imperial_tax' | 'forced_march' };
+    }
+  | { type: 'imperial:bounty'; payload: { targetEmpireId: string; rewardGold: number } }
   | { type: 'dragon:empower'; payload: Record<string, never> }
   | { type: 'dragon:switch_aspect'; payload: { aspect: DragonAspect } }
   | { type: 'dragon:shout'; payload: { shout: DragonShoutType } }
@@ -995,6 +1306,7 @@ export type ClientWsMessage =
         heroId: HeroId | null;
         attachDragon: boolean;
         troops: TroopBag;
+        bossId?: string;
       };
     }
   | { type: 'march:recall'; payload: { marchId: string } }

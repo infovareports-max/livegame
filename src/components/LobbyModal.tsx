@@ -176,12 +176,12 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
               Crown &amp; Wyrm
             </h1>
             <p className="text-xs sm:text-sm text-[#ECE6D8]/80 leading-relaxed max-w-md">
-              Raise your fortified Citadel, awaken your Ice &amp; Fire War Dragon, coordinate Alliance rallies, and command real-time legions across a vast 96×96 realm.
+              Raise your fortified 3D Citadel, awaken your Ice &amp; Fire War Dragon, trade across regional outposts, and command real-time legions across a vast 1 km × 1 km (1000×1000m) realm.
             </p>
             <div className="pt-1 flex flex-wrap items-center gap-2.5 text-[11px] sm:text-xs text-[#989EA9]">
-              <span>Verified Cloud Accounts</span>
+              <span className="text-[#67E8F9] font-medium">+1,000 Starting Diamonds</span>
               <span aria-hidden="true">·</span>
-              <span>96×96 World Map</span>
+              <span>1 km × 1 km 3D Map</span>
               <span aria-hidden="true">·</span>
               <span>Cross-Device Sync</span>
             </div>
@@ -261,7 +261,7 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
                     </div>
                   ) : (
                     <p className="pt-2 border-t border-white/10 text-[11px] text-[#10B981]">
-                      New Sovereign account ready — your Citadel progress will save automatically after joining.
+                      New Sovereign account ready (+1,000 Starting Diamonds) — your Citadel progress saves automatically after joining.
                     </p>
                   )}
                 </>
@@ -427,7 +427,7 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
               </form>
             ) : (
               <div className="p-4 rounded-xl bg-[#0B0D12]/60 border border-white/10 text-xs text-[#989EA9] leading-relaxed">
-                Sign up or sign in above to customize your Sovereign Name, choose your Imperial Banner, and deploy your Citadel onto the live 96×96 realm map.
+                Sign up or sign in above to claim <strong className="text-[#67E8F9]">1,000 Starting Diamonds</strong>, customize your Sovereign Name, and deploy your 3D Citadel onto the live 1 km × 1 km realm map.
               </div>
             )}
           </div>

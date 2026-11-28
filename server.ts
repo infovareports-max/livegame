@@ -424,7 +424,7 @@ async function startServer() {
           err = engine.upgradeBuilding(room, empire, msg.payload.buildingId);
           break;
         case 'building:instant':
-          err = engine.instantFinishBuilding(room, empire, msg.payload.buildingId);
+          err = engine.instantFinishBuilding(room, empire, msg.payload.buildingId, msg.payload.useSpeedup);
           break;
         case 'troop:train':
           err = engine.trainTroops(room, empire, msg.payload.troopType, msg.payload.count);
@@ -446,6 +446,42 @@ async function startServer() {
           break;
         case 'empire:toggle_autopilot':
           err = engine.toggleAutoPilot(room, empire, msg.payload.enabled);
+          break;
+        case 'empire:teleport':
+          err = engine.teleportEmpire(room, empire, msg.payload);
+          break;
+        case 'empire:activate_shield':
+          err = engine.activateShield(room, empire, msg.payload);
+          break;
+        case 'shop:buy':
+          err = engine.buyShopItem(room, empire, msg.payload.itemId, msg.payload.quantity);
+          break;
+        case 'trade:exchange':
+          err = engine.exchangeResources(room, empire, msg.payload);
+          break;
+        case 'trade:post_offer':
+          err = engine.postTradeOffer(room, empire, msg.payload);
+          break;
+        case 'trade:accept_offer':
+          err = engine.acceptTradeOffer(room, empire, msg.payload.offerId);
+          break;
+        case 'trade:cancel_offer':
+          err = engine.cancelTradeOffer(room, empire, msg.payload.offerId);
+          break;
+        case 'hospital:heal':
+          err = engine.healWoundedTroops(room, empire, msg.payload.troopType);
+          break;
+        case 'traps:build':
+          err = engine.buildWallTraps(room, empire, msg.payload.trapType, msg.payload.count);
+          break;
+        case 'gear:craft':
+          err = engine.craftGear(room, empire, msg.payload.slot);
+          break;
+        case 'imperial:decree':
+          err = engine.issueEmperorDecree(room, empire, msg.payload.decreeType);
+          break;
+        case 'imperial:bounty':
+          err = engine.placeBounty(room, empire, msg.payload.targetEmpireId, msg.payload.rewardGold);
           break;
         case 'dragon:empower':
           err = engine.empowerDragon(room, empire);

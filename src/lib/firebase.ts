@@ -21,6 +21,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ADMIN_EMAIL,
+  STARTING_DIAMONDS,
   type AiAccessRequestRecord,
   type Empire,
   type HeroId,
@@ -157,44 +158,87 @@ export async function ensureUserAccountDoc(user: User): Promise<void> {
   }
 }
 
+function hydrateProfileDoc(uid: string, d: Record<string, unknown>): SavedProfilePayload {
+  const res = (d.resources as Record<string, unknown>) || {};
+  const trp = (d.troops as Record<string, unknown>) || {};
+  const wnd = (d.woundedTroops as Record<string, unknown>) || {};
+  const trpWall = (d.wallTraps as Record<string, unknown>) || {};
+  const inv = (d.inventory as Record<string, unknown>) || {};
+  const gear = (d.forgedGear as Record<string, unknown>) || {};
+
+  const alreadyGranted = d.starterDiamondsGranted === true;
+  const rawDiamonds = typeof d.diamonds === 'number' ? d.diamonds : 0;
+  const diamonds = alreadyGranted ? Math.max(0, Math.floor(rawDiamonds)) : Math.max(STARTING_DIAMONDS, Math.floor(rawDiamonds) + STARTING_DIAMONDS);
+
+  return {
+    uid: String(d.uid || uid),
+    displayName: String(d.displayName || 'Sovereign Lord').slice(0, 30),
+    bannerColor: String(d.bannerColor || '#D4AF37'),
+    roomId: String(d.roomId || 'VALORIA-1'),
+    empireClass: (d.empireClass as SavedProfilePayload['empireClass']) || 'none',
+    keepLevel: Number(d.keepLevel || 1),
+    powerScore: Number(d.powerScore || 0),
+    kills: Number(d.kills || 0),
+    diamonds,
+    starterDiamondsGranted: true,
+    shieldUntil: Number(d.shieldUntil || 0),
+    scrolls: Number(d.scrolls ?? 3),
+    crystals: Number(d.crystals ?? 40),
+    medals: Number(d.medals ?? 25),
+    relicShards: Number(d.relicShards ?? 0),
+    honorPoints: Number(d.honorPoints ?? 0),
+    bossDamageTotal: Number(d.bossDamageTotal ?? 0),
+    dragonLevel: Number(d.dragonLevel || 1),
+    dragonAspect: d.dragonAspect === 'ice' ? 'ice' : 'fire',
+    resources: {
+      food: Number(res.food ?? 1500),
+      timber: Number(res.timber ?? 1500),
+      iron: Number(res.iron ?? 1200),
+      gold: Number(res.gold ?? 1000),
+    },
+    troops: {
+      infantry: Number(trp.infantry ?? 150),
+      cavalry: Number(trp.cavalry ?? 90),
+      archers: Number(trp.archers ?? 110),
+      siege: Number(trp.siege ?? 25),
+    },
+    woundedTroops: {
+      infantry: Number(wnd.infantry ?? 0),
+      cavalry: Number(wnd.cavalry ?? 0),
+      archers: Number(wnd.archers ?? 0),
+      siege: Number(wnd.siege ?? 0),
+    },
+    wallTraps: {
+      caltrops: Number(trpWall.caltrops ?? 0),
+      fireOil: Number(trpWall.fireOil ?? 0),
+      ballistae: Number(trpWall.ballistae ?? 0),
+    },
+    inventory: {
+      targetedTeleports: Number(inv.targetedTeleports ?? 1),
+      randomTeleports: Number(inv.randomTeleports ?? 2),
+      shields8h: Number(inv.shields8h ?? 1),
+      shields24h: Number(inv.shields24h ?? 0),
+      speedups: Number(inv.speedups ?? 2),
+    },
+    forgedGear: {
+      weaponLevel: Number(gear.weaponLevel ?? 0),
+      armorLevel: Number(gear.armorLevel ?? 0),
+      relicLevel: Number(gear.relicLevel ?? 0),
+    },
+    buildingLevels: (d.buildingLevels as Record<string, number>) || {},
+    researchLevels: (d.researchLevels as Record<string, number>) || {},
+    unlockedHeroes: Array.isArray(d.unlockedHeroes) ? (d.unlockedHeroes as string[]) : ['aldric'],
+    claimedQuests: Array.isArray(d.claimedQuests) ? (d.claimedQuests as string[]) : [],
+  };
+}
+
 export async function loadSavedPlayerProfile(uid: string): Promise<SavedProfilePayload | null> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
   const path = `playerProfiles/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'playerProfiles', uid));
     if (!snap.exists()) return null;
-    const d = snap.data();
-    return {
-      uid: String(d.uid || uid),
-      displayName: String(d.displayName || 'Sovereign Lord').slice(0, 30),
-      bannerColor: String(d.bannerColor || '#D4AF37'),
-      roomId: String(d.roomId || 'VALORIA-1'),
-      empireClass: d.empireClass || 'none',
-      keepLevel: Number(d.keepLevel || 1),
-      powerScore: Number(d.powerScore || 0),
-      kills: Number(d.kills || 0),
-      scrolls: Number(d.scrolls ?? 3),
-      crystals: Number(d.crystals ?? 40),
-      medals: Number(d.medals ?? 25),
-      dragonLevel: Number(d.dragonLevel || 1),
-      dragonAspect: d.dragonAspect === 'ice' ? 'ice' : 'fire',
-      resources: {
-        food: Number(d.resources?.food ?? 1500),
-        timber: Number(d.resources?.timber ?? 1500),
-        iron: Number(d.resources?.iron ?? 1200),
-        gold: Number(d.resources?.gold ?? 1000),
-      },
-      troops: {
-        infantry: Number(d.troops?.infantry ?? 150),
-        cavalry: Number(d.troops?.cavalry ?? 90),
-        archers: Number(d.troops?.archers ?? 110),
-        siege: Number(d.troops?.siege ?? 25),
-      },
-      buildingLevels: (d.buildingLevels as Record<string, number>) || {},
-      researchLevels: (d.researchLevels as Record<string, number>) || {},
-      unlockedHeroes: Array.isArray(d.unlockedHeroes) ? (d.unlockedHeroes as string[]) : ['aldric'],
-      claimedQuests: Array.isArray(d.claimedQuests) ? (d.claimedQuests as string[]) : [],
-    };
+    return hydrateProfileDoc(uid, snap.data());
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -232,9 +276,15 @@ export async function saveEmpireProfileToFirestore(
     keepLevel: Math.max(1, Math.min(25, Math.floor(empire.buildings.keep.level))),
     powerScore: Math.max(0, Math.floor(empire.powerScore)),
     kills: Math.max(0, Math.floor(empire.kills)),
+    diamonds: Math.max(0, Math.min(10000000, Math.floor(empire.diamonds))),
+    starterDiamondsGranted: true,
+    shieldUntil: Math.max(0, Math.floor(empire.shieldUntil)),
     scrolls: Math.max(0, Math.floor(empire.scrolls)),
     crystals: Math.max(0, Math.floor(empire.crystals)),
     medals: Math.max(0, Math.floor(empire.medals)),
+    relicShards: Math.max(0, Math.floor(empire.relicShards)),
+    honorPoints: Math.max(0, Math.floor(empire.honorPoints)),
+    bossDamageTotal: Math.max(0, Math.floor(empire.bossDamageTotal)),
     dragonLevel: Math.max(1, Math.min(15, Math.floor(empire.dragon.level))),
     dragonAspect: empire.dragon.aspect,
     resources: {
@@ -248,6 +298,29 @@ export async function saveEmpireProfileToFirestore(
       cavalry: Math.max(0, Math.floor(empire.troops.cavalry)),
       archers: Math.max(0, Math.floor(empire.troops.archers)),
       siege: Math.max(0, Math.floor(empire.troops.siege)),
+    },
+    woundedTroops: {
+      infantry: Math.max(0, Math.floor(empire.woundedTroops.infantry)),
+      cavalry: Math.max(0, Math.floor(empire.woundedTroops.cavalry)),
+      archers: Math.max(0, Math.floor(empire.woundedTroops.archers)),
+      siege: Math.max(0, Math.floor(empire.woundedTroops.siege)),
+    },
+    wallTraps: {
+      caltrops: Math.max(0, Math.floor(empire.wallTraps.caltrops)),
+      fireOil: Math.max(0, Math.floor(empire.wallTraps.fireOil)),
+      ballistae: Math.max(0, Math.floor(empire.wallTraps.ballistae)),
+    },
+    inventory: {
+      targetedTeleports: Math.max(0, Math.floor(empire.inventory.targetedTeleports)),
+      randomTeleports: Math.max(0, Math.floor(empire.inventory.randomTeleports)),
+      shields8h: Math.max(0, Math.floor(empire.inventory.shields8h)),
+      shields24h: Math.max(0, Math.floor(empire.inventory.shields24h)),
+      speedups: Math.max(0, Math.floor(empire.inventory.speedups)),
+    },
+    forgedGear: {
+      weaponLevel: Math.max(0, Math.min(10, Math.floor(empire.forgedGear.weaponLevel))),
+      armorLevel: Math.max(0, Math.min(10, Math.floor(empire.forgedGear.armorLevel))),
+      relicLevel: Math.max(0, Math.min(10, Math.floor(empire.forgedGear.relicLevel))),
     },
     buildingLevels,
     researchLevels,
@@ -282,40 +355,7 @@ export async function listAllSavedProfilesAsAdmin(): Promise<SavedProfilePayload
   }
   try {
     const snap = await getDocs(collection(db, path));
-    return snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        uid: String(d.uid || docSnap.id),
-        displayName: String(d.displayName || 'Unknown'),
-        bannerColor: String(d.bannerColor || '#D4AF37'),
-        roomId: String(d.roomId || 'VALORIA-1'),
-        empireClass: d.empireClass || 'none',
-        keepLevel: Number(d.keepLevel || 1),
-        powerScore: Number(d.powerScore || 0),
-        kills: Number(d.kills || 0),
-        scrolls: Number(d.scrolls || 0),
-        crystals: Number(d.crystals || 0),
-        medals: Number(d.medals || 0),
-        dragonLevel: Number(d.dragonLevel || 1),
-        dragonAspect: d.dragonAspect === 'ice' ? 'ice' : 'fire',
-        resources: {
-          food: Number(d.resources?.food || 0),
-          timber: Number(d.resources?.timber || 0),
-          iron: Number(d.resources?.iron || 0),
-          gold: Number(d.resources?.gold || 0),
-        },
-        troops: {
-          infantry: Number(d.troops?.infantry || 0),
-          cavalry: Number(d.troops?.cavalry || 0),
-          archers: Number(d.troops?.archers || 0),
-          siege: Number(d.troops?.siege || 0),
-        },
-        buildingLevels: (d.buildingLevels as Record<string, number>) || {},
-        researchLevels: (d.researchLevels as Record<string, number>) || {},
-        unlockedHeroes: Array.isArray(d.unlockedHeroes) ? (d.unlockedHeroes as string[]) : [],
-        claimedQuests: Array.isArray(d.claimedQuests) ? (d.claimedQuests as string[]) : [],
-      };
-    });
+    return snap.docs.map((docSnap) => hydrateProfileDoc(docSnap.id, docSnap.data()));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }

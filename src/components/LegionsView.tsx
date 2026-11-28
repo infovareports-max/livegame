@@ -16,6 +16,7 @@ import {
   DragonShoutType,
   Empire,
   getDragonEmpowerCost,
+  getGearCraftCost,
   getHeroUpgradeCost,
   HERO_CONFIGS,
   HeroId,
@@ -33,6 +34,7 @@ interface LegionsViewProps {
   onEmpowerDragon: () => void;
   onSwitchDragonAspect: (aspect: DragonAspect) => void;
   onActivateDragonShout: (shout: DragonShoutType) => void;
+  onCraftGear: (slot: 'weapon' | 'armor' | 'relic') => void;
 }
 
 const HERO_IDS: HeroId[] = [
@@ -89,6 +91,7 @@ export function LegionsView({
   onEmpowerDragon,
   onSwitchDragonAspect,
   onActivateDragonShout,
+  onCraftGear,
 }: LegionsViewProps) {
   const [rarityFilter, setRarityFilter] = useState<'All' | HeroRarity>('All');
   const [now, setNow] = useState(Date.now());
@@ -100,7 +103,7 @@ export function LegionsView({
 
   const dragonCost = getDragonEmpowerCost(empire.dragon.level);
   const canEmpowerDragon =
-    empire.dragon.level < 10 &&
+    empire.dragon.level < 15 &&
     empire.resources.food >= dragonCost.food &&
     empire.resources.timber >= dragonCost.timber &&
     empire.resources.iron >= dragonCost.iron &&
@@ -169,11 +172,11 @@ export function LegionsView({
             <button
               type="button"
               onClick={() => onTavernSummon(false)}
-              disabled={empire.resources.gold < 400}
+              disabled={empire.resources.gold < 350}
               className="px-3.5 py-2 rounded-lg bg-[#151A24] hover:bg-[#1C2230] disabled:opacity-40 border border-[#D4AF37]/35 text-[#ECE6D8] text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
             >
               <Beer className="w-3.5 h-3.5 text-[#D4AF37]" />
-              Summon (400G)
+              Summon (350G)
             </button>
           </div>
         </div>
@@ -326,7 +329,7 @@ export function LegionsView({
                 className="py-2 px-5 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] disabled:opacity-40 text-[#0B0D12] text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                {empire.dragon.level >= 10
+                {empire.dragon.level >= 15
                   ? 'Elder Sovereign Tier'
                   : `Empower Wyrm (${dragonCost.food}F · ${dragonCost.iron}I · ${dragonCost.gold}G)`}
               </button>
@@ -497,6 +500,83 @@ export function LegionsView({
                   <div className="text-[#10B981]">Strong vs: {cfg.strongAgainst}</div>
                   <div className="text-[#DC2626]">Weak vs: {cfg.counteredBy}</div>
                 </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Imperial Blacksmith Forge & Dragon Relics */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/10 pb-3">
+          <div>
+            <h2 className="font-display text-xl font-bold text-[#ECE6D8]">
+              Imperial Forge &amp; Dragon Relics
+            </h2>
+            <p className="text-xs text-[#989EA9]">
+              Hunt World Boss Dragons on the 3D Map for Relic Shards to temper Sovereign Weapons, Armor, and Wyrm Relics.
+            </p>
+          </div>
+          <span className="font-mono-num text-xs font-semibold text-[#38BDF8]">
+            Relic Shards Owned: {empire.relicShards}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {(
+            [
+              {
+                slot: 'weapon' as const,
+                title: 'Valyrian Bladework',
+                level: empire.forgedGear.weaponLevel,
+                perk: '+6% Legion Attack per tier',
+              },
+              {
+                slot: 'armor' as const,
+                title: 'Obsidian Plate',
+                level: empire.forgedGear.armorLevel,
+                perk: '+6% Legion Defense per tier',
+              },
+              {
+                slot: 'relic' as const,
+                title: 'Wyrmheart Crown Relic',
+                level: empire.forgedGear.relicLevel,
+                perk: '+8% Dragon Breath & Power per tier',
+              },
+            ]
+          ).map((item) => {
+            const cost = getGearCraftCost(item.level);
+            const canForge =
+              item.level < 10 &&
+              empire.resources.gold >= cost.gold &&
+              empire.resources.iron >= cost.iron &&
+              empire.relicShards >= cost.relicShards;
+            return (
+              <div
+                key={item.slot}
+                className="p-4 rounded-xl bg-[#151A24] border border-white/10 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[#ECE6D8]">{item.title}</h3>
+                  <span className="font-mono-num text-xs font-bold text-[#D4AF37]">
+                    Tier {item.level}/10
+                  </span>
+                </div>
+                <p className="text-xs text-[#10B981]">{item.perk}</p>
+                {item.level < 10 ? (
+                  <button
+                    type="button"
+                    disabled={!canForge}
+                    onClick={() => onCraftGear(item.slot)}
+                    className="w-full py-2 px-3 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] disabled:opacity-40 text-[#0B0D12] text-xs font-semibold cursor-pointer"
+                  >
+                    Forge Tier {item.level + 1} ({cost.iron}I · {cost.gold}G · {cost.relicShards} Shards)
+                  </button>
+                ) : (
+                  <div className="py-2 text-center text-xs font-semibold text-[#F0CF65]">
+                    Masterwork Forged
+                  </div>
+                )}
               </div>
             );
           })}

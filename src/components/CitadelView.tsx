@@ -12,7 +12,10 @@ import {
   Crosshair,
   Eye,
   Flame,
+  Gem,
+  HeartPulse,
   Shield,
+  Store,
   Swords,
   Trees,
   Users,
@@ -30,6 +33,8 @@ import {
   SOVEREIGN_QUESTS,
   TECH_CONFIGS,
   totalTroops,
+  TroopType,
+  WallTrapBag,
 } from '../shared/gameTypes';
 import { BuildingDrawer } from './BuildingDrawer';
 import { ResilientImage } from './ResilientImage';
@@ -37,8 +42,8 @@ import { ResilientImage } from './ResilientImage';
 interface CitadelViewProps {
   empire: Empire;
   onUpgradeBuilding: (id: BuildingId) => void;
-  onInstantFinish: (id: BuildingId) => void;
-  onTrainTroops: (troopType: 'infantry' | 'cavalry' | 'archers' | 'siege', count: number) => void;
+  onInstantFinish: (id: BuildingId, useSpeedup?: boolean) => void;
+  onTrainTroops: (troopType: TroopType, count: number) => void;
   onResearchTech: (techId: keyof typeof TECH_CONFIGS) => void;
   onEmpowerDragon: () => void;
   onSwitchDragonAspect: (aspect: DragonAspect) => void;
@@ -47,6 +52,11 @@ interface CitadelViewProps {
   onChooseClass: (empireClass: EmpireClass) => void;
   onClaimQuest: (questId: string) => void;
   onToggleAutoPilot: (enabled: boolean) => void;
+  onHealWounded: (troopType: TroopType | 'all') => void;
+  onBuildWallTraps: (trapType: keyof WallTrapBag, count: number) => void;
+  onActivateShield: (duration: '8h' | '24h', useInventory: boolean) => void;
+  onOpenStore: () => void;
+  onOpenTradeCenter: () => void;
   onOpenAiAdvisor: () => void;
   onGoToMap: () => void;
 }
@@ -59,6 +69,8 @@ const BUILDING_ICONS: Record<BuildingId, typeof Castle> = {
   classGuild: Compass,
   allianceHall: Users,
   watchtower: Eye,
+  tradeCenter: Store,
+  hospital: HeartPulse,
   barracks: Shield,
   stables: Swords,
   archery: Crosshair,
@@ -83,6 +95,11 @@ export function CitadelView({
   onChooseClass,
   onClaimQuest,
   onToggleAutoPilot,
+  onHealWounded,
+  onBuildWallTraps,
+  onActivateShield,
+  onOpenStore,
+  onOpenTradeCenter,
   onOpenAiAdvisor,
   onGoToMap,
 }: CitadelViewProps) {
@@ -144,8 +161,24 @@ export function CitadelView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={onOpenStore}
+              className="px-3 py-2 rounded-lg bg-[#0C2538] hover:bg-[#133652] border border-[#38BDF8]/40 text-xs font-medium text-[#7DD3FC] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Gem className="w-3.5 h-3.5" />
+              Store ({Math.floor(empire.diamonds).toLocaleString()} ♦)
+            </button>
+            <button
+              type="button"
+              onClick={() => onActivateShield('8h', empire.inventory.shields8h > 0)}
+              className="px-3 py-2 rounded-lg bg-[#151A24] hover:bg-[#1C2230] border border-[#38BDF8]/35 text-xs font-medium text-[#ECE6D8] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Shield className="w-3.5 h-3.5 text-[#38BDF8]" />
+              {empire.shieldUntil > now ? 'Extend Shield' : 'Raise Shield'}
+            </button>
+            <button
+              type="button"
               onClick={onOpenAiAdvisor}
-              className="px-3 py-2 rounded-lg bg-[#151A24] hover:bg-[#1C2230] border border-[#38BDF8]/35 text-xs font-medium text-[#38BDF8] flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-2 rounded-lg bg-[#151A24] hover:bg-[#1C2230] border border-[#38BDF8]/35 text-xs font-medium text-[#38BDF8] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Brain className="w-3.5 h-3.5" />
               AI Tactician
@@ -153,7 +186,7 @@ export function CitadelView({
             <button
               type="button"
               onClick={() => setShowQuests((v) => !v)}
-              className="px-3.5 py-2 rounded-lg bg-[#151A24] hover:bg-[#1C2230] border border-[#D4AF37]/35 text-xs font-medium text-[#ECE6D8] flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 rounded-lg bg-[#151A24] hover:bg-[#1C2230] border border-[#D4AF37]/35 text-xs font-medium text-[#ECE6D8] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Award className="w-3.5 h-3.5 text-[#D4AF37]" />
               Quests {claimableQuests.length > 0 && `(${claimableQuests.length} Ready)`}
@@ -161,9 +194,9 @@ export function CitadelView({
             <button
               type="button"
               onClick={onGoToMap}
-              className="px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] text-[#0B0D12] text-xs font-semibold transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] text-[#0B0D12] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
             >
-              World Map
+              3D World Map
             </button>
           </div>
         </div>
@@ -410,6 +443,9 @@ export function CitadelView({
           onActivateDragonShout={onActivateDragonShout}
           onTavernSummon={onTavernSummon}
           onChooseClass={onChooseClass}
+          onHealWounded={onHealWounded}
+          onBuildWallTraps={onBuildWallTraps}
+          onOpenTradeCenter={onOpenTradeCenter}
         />
       </aside>
     </div>

@@ -61,6 +61,9 @@ interface AdminEmpireSummary {
   kills: number;
   wallHp: number;
   maxWallHp: number;
+  diamonds?: number;
+  relicShards?: number;
+  shieldUntil?: number;
   scrolls: number;
   crystals: number;
   medals: number;
@@ -457,7 +460,7 @@ export function AdminPanelView({
             Realm Scale
           </div>
           <div className="font-mono-num text-xl font-bold text-[#D4AF37] mt-1">
-            {overview?.mapSize ?? 96}×{overview?.mapSize ?? 96}
+            {overview?.mapSize ?? 1000}×{overview?.mapSize ?? 1000}
           </div>
         </div>
         <div className="p-3.5 rounded-xl bg-[#151A24] border border-[#10B981]/30 col-span-2 lg:col-span-1">
@@ -888,7 +891,7 @@ export function AdminPanelView({
           {selectedEmpire ? (
             <div className="space-y-4 text-xs">
               {/* Live Stockpile Snapshot */}
-              <div className="grid grid-cols-4 gap-2 p-3 rounded-lg bg-[#0B0D12] border border-white/10 font-mono-num text-center">
+              <div className="grid grid-cols-5 gap-2 p-3 rounded-lg bg-[#0B0D12] border border-white/10 font-mono-num text-center">
                 <div>
                   <div className="text-[10px] text-[#989EA9]">Food</div>
                   <div className="font-semibold text-[#ECE6D8]">
@@ -913,6 +916,12 @@ export function AdminPanelView({
                     {Math.floor(selectedEmpire.resources.gold).toLocaleString()}
                   </div>
                 </div>
+                <div>
+                  <div className="text-[10px] text-[#67E8F9]">Diamonds</div>
+                  <div className="font-semibold text-[#67E8F9]">
+                    {Math.floor(selectedEmpire.diamonds ?? 0).toLocaleString()}
+                  </div>
+                </div>
               </div>
 
               {/* One-Click Boosts */}
@@ -934,6 +943,20 @@ export function AdminPanelView({
                     className="py-2 px-3 rounded-lg bg-[#0B0D12] hover:bg-[#1C2230] border border-[#D4AF37]/35 text-[#D4AF37] font-semibold cursor-pointer"
                   >
                     +10,000 Gold
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mutating}
+                    onClick={() =>
+                      void applyMutation(
+                        selectedEmpire.id,
+                        { addDiamonds: 1000 },
+                        '+1,000 Diamonds'
+                      )
+                    }
+                    className="py-2 px-3 rounded-lg bg-[#0B0D12] hover:bg-[#1C2230] border border-[#06B6D4]/40 text-[#67E8F9] font-semibold cursor-pointer"
+                  >
+                    +1,000 Diamonds
                   </button>
                   <button
                     type="button"
@@ -969,13 +992,27 @@ export function AdminPanelView({
                     onClick={() =>
                       void applyMutation(
                         selectedEmpire.id,
-                        { addScrolls: 10, addCrystals: 50, addMedals: 50 },
-                        '+10 Scrolls, +50 Crystals, +50 Medals'
+                        { addScrolls: 10, addCrystals: 50, addMedals: 50, addRelicShards: 10 },
+                        '+10 Scrolls, +50 Crystals, +50 Medals, +10 Shards'
                       )
                     }
                     className="py-2 px-3 rounded-lg bg-[#0B0D12] hover:bg-[#1C2230] border border-[#38BDF8]/35 text-[#38BDF8] font-semibold cursor-pointer"
                   >
-                    +Scrolls &amp; Crystals
+                    +Scrolls &amp; Shards
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mutating}
+                    onClick={() =>
+                      void applyMutation(
+                        selectedEmpire.id,
+                        { grantShieldHours: 24 },
+                        '+24h Peace Shield'
+                      )
+                    }
+                    className="py-2 px-3 rounded-lg bg-[#0B0D12] hover:bg-[#1C2230] border border-[#10B981]/35 text-[#10B981] font-semibold cursor-pointer"
+                  >
+                    +24h Peace Shield
                   </button>
                 </div>
               </div>

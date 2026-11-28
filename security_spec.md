@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 1. A `UserAccount` document at `/users/{userId}` can only be read or created by the verified owner (`request.auth.uid == userId && request.auth.token.email_verified == true`) or the verified bootstrapped admin (`infovareports@gmail.com`). Users can never elevate `role` to `'admin'` on create or update.
-2. A `PlayerProfile` document at `/playerProfiles/{userId}` stores persistent game progression without PII (no email). Only the verified owner or verified admin can write it; `uid` and `createdAt` are immutable after creation; `updatedAt` and `createdAt` must match `request.time`.
+2. A `PlayerProfile` document at `/playerProfiles/{userId}` stores persistent game progression without PII (no email), including `diamonds`, `starterDiamondsGranted`, `shieldUntil`, `inventory`, `woundedTroops`, `wallTraps`, `forgedGear`, `relicShards`, `honorPoints`, and `bossDamageTotal`. Only the verified owner or verified admin can write it; `uid` and `createdAt` are immutable after creation; `starterDiamondsGranted` cannot revert to `false` once `true`; `updatedAt` and `createdAt` must match `request.time`.
 3. An `AiAccessRequest` document at `/aiAccessRequests/{userId}` can be created by the verified owner ONLY with `status == 'pending'`, empty `grantToken`, and empty `reviewedByEmail`. Only the verified admin (`infovareports@gmail.com`) can set `status` to `'approved'` or `'rejected'` or write a non-empty `grantToken`.
 4. `/admins/{userId}` is read-only to the owner/admin and writable only by the bootstrapped super-admin (`infovareports@gmail.com`).
 

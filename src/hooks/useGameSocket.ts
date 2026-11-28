@@ -9,11 +9,14 @@ import type {
   HeroId,
   MissionType,
   RealmSnapshot,
+  ResourceType,
   SavedProfilePayload,
   ServerWsMessage,
+  ShopItemId,
   TechId,
   TroopBag,
   TroopType,
+  WallTrapBag,
 } from '../shared/gameTypes';
 import { soundFx } from '../utils/soundFx';
 
@@ -190,9 +193,9 @@ export function useGameSocket() {
       soundFx.playBuildHammer();
       sendRaw({ type: 'building:upgrade', payload: { buildingId } });
     },
-    instantFinishBuilding: (buildingId: BuildingId) => {
+    instantFinishBuilding: (buildingId: BuildingId, useSpeedup?: boolean) => {
       soundFx.playClick();
-      sendRaw({ type: 'building:instant', payload: { buildingId } });
+      sendRaw({ type: 'building:instant', payload: { buildingId, useSpeedup } });
     },
     trainTroops: (troopType: TroopType, count: number) => {
       soundFx.playClick();
@@ -222,6 +225,59 @@ export function useGameSocket() {
       soundFx.playClick();
       sendRaw({ type: 'empire:toggle_autopilot', payload: { enabled } });
     },
+    teleportEmpire: (payload: { mode: 'targeted' | 'random'; targetX?: number; targetY?: number }) => {
+      soundFx.playVictory();
+      sendRaw({ type: 'empire:teleport', payload });
+    },
+    activateShield: (duration: '8h' | '24h', useInventory: boolean) => {
+      soundFx.playVictory();
+      sendRaw({ type: 'empire:activate_shield', payload: { duration, useInventory } });
+    },
+    buyShopItem: (itemId: ShopItemId, quantity = 1) => {
+      soundFx.playVictory();
+      sendRaw({ type: 'shop:buy', payload: { itemId, quantity } });
+    },
+    exchangeResources: (fromResource: ResourceType, toResource: ResourceType, amount: number) => {
+      soundFx.playClick();
+      sendRaw({ type: 'trade:exchange', payload: { fromResource, toResource, amount } });
+    },
+    postTradeOffer: (payload: {
+      offerResource: ResourceType;
+      offerAmount: number;
+      wantResource: ResourceType;
+      wantAmount: number;
+    }) => {
+      soundFx.playClick();
+      sendRaw({ type: 'trade:post_offer', payload });
+    },
+    acceptTradeOffer: (offerId: string) => {
+      soundFx.playVictory();
+      sendRaw({ type: 'trade:accept_offer', payload: { offerId } });
+    },
+    cancelTradeOffer: (offerId: string) => {
+      soundFx.playClick();
+      sendRaw({ type: 'trade:cancel_offer', payload: { offerId } });
+    },
+    healWoundedTroops: (troopType: TroopType | 'all') => {
+      soundFx.playVictory();
+      sendRaw({ type: 'hospital:heal', payload: { troopType } });
+    },
+    buildWallTraps: (trapType: keyof WallTrapBag, count: number) => {
+      soundFx.playBuildHammer();
+      sendRaw({ type: 'traps:build', payload: { trapType, count } });
+    },
+    craftGear: (slot: 'weapon' | 'armor' | 'relic') => {
+      soundFx.playBuildHammer();
+      sendRaw({ type: 'gear:craft', payload: { slot } });
+    },
+    issueEmperorDecree: (decreeType: 'harvest_festival' | 'imperial_tax' | 'forced_march') => {
+      soundFx.playWarHorn();
+      sendRaw({ type: 'imperial:decree', payload: { decreeType } });
+    },
+    placeBounty: (targetEmpireId: string, rewardGold: number) => {
+      soundFx.playClick();
+      sendRaw({ type: 'imperial:bounty', payload: { targetEmpireId, rewardGold } });
+    },
     empowerDragon: () => {
       soundFx.playDragonRoar();
       sendRaw({ type: 'dragon:empower', payload: {} });
@@ -245,6 +301,7 @@ export function useGameSocket() {
       heroId: HeroId | null;
       attachDragon: boolean;
       troops: TroopBag;
+      bossId?: string;
     }) => {
       soundFx.playWarHorn();
       sendRaw({ type: 'march:dispatch', payload });

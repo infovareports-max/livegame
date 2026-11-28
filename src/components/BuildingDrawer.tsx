@@ -1,4 +1,15 @@
-import { Beer, Compass, Flame, Hammer, Shield, Snowflake, Swords, Zap } from 'lucide-react';
+import {
+  Beer,
+  Compass,
+  Flame,
+  Hammer,
+  HeartPulse,
+  Shield,
+  Snowflake,
+  Store,
+  Swords,
+  Zap,
+} from 'lucide-react';
 import { useState } from 'react';
 import {
   ARTWORK_PATHS,
@@ -12,10 +23,14 @@ import {
   getBuildingUpgradeSeconds,
   getDragonEmpowerCost,
   getTechCost,
+  getTradeExchangeRatio,
   TECH_CONFIGS,
   TechId,
+  totalTroops,
+  TRAP_CONFIGS,
   TROOP_CONFIGS,
   TroopType,
+  WallTrapBag,
 } from '../shared/gameTypes';
 import { ResilientImage } from './ResilientImage';
 
@@ -24,7 +39,7 @@ interface BuildingDrawerProps {
   buildingId: BuildingId;
   now: number;
   onUpgradeBuilding: (id: BuildingId) => void;
-  onInstantFinish: (id: BuildingId) => void;
+  onInstantFinish: (id: BuildingId, useSpeedup?: boolean) => void;
   onTrainTroops: (troopType: TroopType, count: number) => void;
   onResearchTech: (techId: TechId) => void;
   onEmpowerDragon: () => void;
@@ -32,6 +47,9 @@ interface BuildingDrawerProps {
   onActivateDragonShout: (shout: DragonShoutType) => void;
   onTavernSummon: (useScroll: boolean) => void;
   onChooseClass: (empireClass: EmpireClass) => void;
+  onHealWounded: (troopType: TroopType | 'all') => void;
+  onBuildWallTraps: (trapType: keyof WallTrapBag, count: number) => void;
+  onOpenTradeCenter: () => void;
 }
 
 function getBuildingArtwork(id: BuildingId): string {
@@ -39,8 +57,16 @@ function getBuildingArtwork(id: BuildingId): string {
   if (id === 'academy') return ARTWORK_PATHS.buildingAcademy;
   if (id === 'tavern') return ARTWORK_PATHS.heroBlackPrince;
   if (id === 'classGuild') return ARTWORK_PATHS.heroLionheart;
-  if (id === 'barracks' || id === 'stables' || id === 'archery') return ARTWORK_PATHS.buildingBarracks;
-  if (id === 'granary' || id === 'lumberyard' || id === 'foundry' || id === 'treasury') {
+  if (id === 'barracks' || id === 'stables' || id === 'archery' || id === 'hospital') {
+    return ARTWORK_PATHS.buildingBarracks;
+  }
+  if (
+    id === 'granary' ||
+    id === 'lumberyard' ||
+    id === 'foundry' ||
+    id === 'treasury' ||
+    id === 'tradeCenter'
+  ) {
     return ARTWORK_PATHS.buildingEconomy;
   }
   return ARTWORK_PATHS.mapCastle;
@@ -59,8 +85,12 @@ export function BuildingDrawer({
   onActivateDragonShout,
   onTavernSummon,
   onChooseClass,
+  onHealWounded,
+  onBuildWallTraps,
+  onOpenTradeCenter,
 }: BuildingDrawerProps) {
   const [trainBatch, setTrainBatch] = useState(20);
+  const [trapBatch, setTrapBatch] = useState(10);
   const cfg = BUILDING_CONFIGS[buildingId];
   const state = empire.buildings[buildingId];
   const isUpgrading = Boolean(state.upgradingUntil && state.upgradingUntil > now);
@@ -139,9 +169,19 @@ export function BuildingDrawer({
                 <span className="text-[#F59E0B] font-medium">Construction in Progress</span>
                 <span className="font-mono-num font-semibold text-[#ECE6D8]">{remainSec}s</span>
               </div>
+              {empire.inventory.speedups > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onInstantFinish(buildingId, true)}
+                  className="w-full py-2 px-4 rounded-lg bg-[#38BDF8] hover:bg-[#7DD3FC] text-[#0B0D12] text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  Use Speedup Token ({empire.inventory.speedups} owned)
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => onInstantFinish(buildingId)}
+                onClick={() => onInstantFinish(buildingId, false)}
                 disabled={empire.resources.gold < instantGoldCost}
                 className="w-full py-2 px-4 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] disabled:opacity-40 text-[#0B0D12] text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
               >
@@ -227,6 +267,134 @@ export function BuildingDrawer({
               >
                 Recruit via Bounty (350 Gold)
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Trade Center Shortcut */}
+        {buildingId === 'tradeCenter' && (
+          <div className="space-y-3 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-between text-xs">
+              <h3 className="font-display text-sm font-semibold text-[#ECE6D8] flex items-center gap-1.5">
+                <Store className="w-4 h-4 text-[#10B981]" />
+                Imperial Merchant Guild
+              </h3>
+              <span className="font-mono-num text-[#10B981]">
+                {Math.round(getTradeExchangeRatio(state.level, empire.empireClass) * 100)}% Rate
+              </span>
+            </div>
+            <p className="text-xs text-[#989EA9]">
+              Swap Food, Timber, Iron, and Gold immediately or post P2P Trade Caravans across the 1 km × 1 km realm.
+            </p>
+            <button
+              type="button"
+              onClick={onOpenTradeCenter}
+              className="w-full py-2.5 px-4 rounded-lg bg-[#10B981] hover:bg-[#059669] text-[#0B0D12] text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Store className="w-3.5 h-3.5" />
+              Open Trade Center Exchange
+            </button>
+          </div>
+        )}
+
+        {/* Citadel Hospital: Heal Wounded Troops */}
+        {buildingId === 'hospital' && (
+          <div className="space-y-3 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-between text-xs">
+              <h3 className="font-display text-sm font-semibold text-[#ECE6D8] flex items-center gap-1.5">
+                <HeartPulse className="w-4 h-4 text-[#10B981]" />
+                Wounded Triage ({totalTroops(empire.woundedTroops)} Waiting)
+              </h3>
+            </div>
+            <div className="space-y-2">
+              {(['infantry', 'cavalry', 'archers', 'siege'] as TroopType[]).map((t) => {
+                const wounded = empire.woundedTroops[t] || 0;
+                return (
+                  <div
+                    key={t}
+                    className="px-3 py-2 rounded-lg bg-[#151A24] border border-white/10 flex items-center justify-between text-xs"
+                  >
+                    <span className="text-[#ECE6D8]">
+                      {TROOP_CONFIGS[t].name}:{' '}
+                      <strong className="font-mono-num text-[#F59E0B]">{wounded}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={wounded <= 0}
+                      onClick={() => onHealWounded(t)}
+                      className="px-2.5 py-1 rounded bg-[#10B981] hover:bg-[#059669] disabled:opacity-35 text-[#0B0D12] text-[11px] font-semibold cursor-pointer"
+                    >
+                      Heal
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              disabled={totalTroops(empire.woundedTroops) <= 0}
+              onClick={() => onHealWounded('all')}
+              className="w-full py-2.5 px-4 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] disabled:opacity-40 text-[#0B0D12] text-xs font-semibold cursor-pointer"
+            >
+              Heal All Wounded Legions
+            </button>
+          </div>
+        )}
+
+        {/* Watchtower: Rampart Wall Traps */}
+        {buildingId === 'watchtower' && (
+          <div className="space-y-3 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-between text-xs">
+              <h3 className="font-display text-sm font-semibold text-[#ECE6D8] flex items-center gap-1.5">
+                <Shield className="w-4 h-4 text-[#D4AF37]" />
+                Wall Defense Traps
+              </h3>
+              <span className="font-mono-num text-[#989EA9]">
+                {empire.wallTraps.caltrops + empire.wallTraps.fireOil + empire.wallTraps.ballistae}/
+                {40 + state.level * 25}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {[5, 10, 25].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setTrapBatch(n)}
+                  className={`px-2 py-1 rounded text-[11px] font-mono-num cursor-pointer ${
+                    trapBatch === n
+                      ? 'bg-[#D4AF37] text-[#0B0D12] font-semibold'
+                      : 'bg-[#151A24] text-[#989EA9]'
+                  }`}
+                >
+                  +{n}
+                </button>
+              ))}
+            </div>
+            <div className="space-y-2">
+              {(['caltrops', 'fireOil', 'ballistae'] as Array<keyof WallTrapBag>).map((key) => {
+                const tCfg = TRAP_CONFIGS[key];
+                const owned = empire.wallTraps[key];
+                return (
+                  <div
+                    key={key}
+                    className="p-3 rounded-lg bg-[#151A24] border border-white/10 space-y-1.5 text-xs"
+                  >
+                    <div className="flex justify-between">
+                      <span className="font-semibold text-[#ECE6D8]">{tCfg.name}</span>
+                      <span className="font-mono-num text-[#D4AF37]">Active: {owned}</span>
+                    </div>
+                    <p className="text-[11px] text-[#989EA9]">{tCfg.effect}</p>
+                    <button
+                      type="button"
+                      onClick={() => onBuildWallTraps(key, trapBatch)}
+                      className="w-full py-1.5 px-3 rounded bg-[#1C2230] hover:bg-[#D4AF37] hover:text-[#0B0D12] border border-[#D4AF37]/30 text-[#ECE6D8] text-[11px] font-semibold cursor-pointer"
+                    >
+                      Construct +{trapBatch} ({tCfg.cost.timber * trapBatch}T ·{' '}
+                      {tCfg.cost.iron * trapBatch}I · {tCfg.cost.gold * trapBatch}G)
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

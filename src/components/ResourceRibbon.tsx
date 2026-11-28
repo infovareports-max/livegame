@@ -1,4 +1,4 @@
-import { CloudCheck, Cpu, Volume2, VolumeX } from 'lucide-react';
+import { CloudCheck, Cpu, Gem, Shield, Volume2, VolumeX } from 'lucide-react';
 import { Empire, totalTroops } from '../shared/gameTypes';
 
 interface ResourceRibbonProps {
@@ -9,6 +9,7 @@ interface ResourceRibbonProps {
   muted: boolean;
   syncedEmail?: string | null;
   onToggleMute: () => void;
+  onOpenStore: () => void;
 }
 
 export function ResourceRibbon({
@@ -19,8 +20,13 @@ export function ResourceRibbon({
   muted,
   syncedEmail,
   onToggleMute,
+  onOpenStore,
 }: ResourceRibbonProps) {
   const standingArmy = totalTroops(empire.troops);
+  const shieldActive = empire.shieldUntil > Date.now();
+  const shieldHours = shieldActive
+    ? Math.max(0.1, (empire.shieldUntil - Date.now()) / 3600000).toFixed(1)
+    : null;
 
   return (
     <div className="bg-[#10131B] border-b border-white/10 px-3 sm:px-4 md:px-8 py-1.5 sm:py-2 flex items-center justify-between gap-3 text-[11px] sm:text-xs overflow-x-auto no-scrollbar whitespace-nowrap shrink-0">
@@ -75,10 +81,29 @@ export function ResourceRibbon({
           <span className="text-[#989EA9]">Crystals</span>
           <span className="font-mono-num font-semibold text-[#F59E0B]">{empire.crystals}</span>
         </div>
+        <span className="text-white/20" aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={onOpenStore}
+          title="Open Imperial Diamond Store"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0C2538] border border-[#38BDF8]/40 text-[#7DD3FC] hover:border-[#38BDF8] font-mono-num font-semibold cursor-pointer"
+        >
+          <Gem className="w-3 h-3" />
+          {Math.floor(empire.diamonds).toLocaleString()}
+        </button>
       </div>
 
-      {/* Right: Sync Status, Auto-Pilot, Class, Army, Marches, Power & Audio */}
+      {/* Right: Shield, Sync Status, Auto-Pilot, Class, Army, Marches, Power & Audio */}
       <div className="flex items-center gap-x-2.5 sm:gap-x-3 text-[#989EA9] shrink-0">
+        {shieldHours && (
+          <>
+            <span className="inline-flex items-center gap-1 text-[#38BDF8] font-semibold font-mono-num">
+              <Shield className="w-3 h-3" />
+              {shieldHours}h
+            </span>
+            <span className="text-white/20" aria-hidden="true">·</span>
+          </>
+        )}
         {empire.isAdminEmpire && empire.autoPilot && (
           <>
             <span className="inline-flex items-center gap-1 text-[#10B981] font-semibold">

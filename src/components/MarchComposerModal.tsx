@@ -10,11 +10,13 @@ import {
   TROOP_CONFIGS,
   TroopBag,
   TroopType,
+  WorldBoss,
 } from '../shared/gameTypes';
 
 interface MarchComposerModalProps {
   empire: Empire;
   targetTile: MapTile;
+  targetBoss?: WorldBoss | null;
   mode: 'march' | 'rally';
   initialMission: MissionType;
   onClose: () => void;
@@ -25,6 +27,7 @@ interface MarchComposerModalProps {
     heroId: HeroId | null;
     attachDragon: boolean;
     troops: TroopBag;
+    bossId?: string;
   }) => void;
   onCreateRally: (payload: {
     targetX: number;
@@ -41,6 +44,7 @@ const TROOP_ORDER: TroopType[] = ['infantry', 'cavalry', 'archers', 'siege'];
 export function MarchComposerModal({
   empire,
   targetTile,
+  targetBoss,
   mode,
   initialMission,
   onClose,
@@ -64,7 +68,9 @@ export function MarchComposerModal({
   );
   const [prepSeconds, setPrepSeconds] = useState<number>(15);
 
-  const distance = Math.max(1, Math.hypot(targetTile.x - empire.x, targetTile.y - empire.y));
+  const destX = targetBoss ? Math.round(targetBoss.x) : targetTile.x;
+  const destY = targetBoss ? Math.round(targetBoss.y) : targetTile.y;
+  const distance = Math.max(1, Math.hypot(destX - empire.x, destY - empire.y));
   const selectedTotal = totalTroops(troops);
   const carryCapacity = TROOP_ORDER.reduce(
     (sum, k) => sum + troops[k] * TROOP_CONFIGS[k].carry,
@@ -89,8 +95,8 @@ export function MarchComposerModal({
     if (selectedTotal < 1) return;
     if (mode === 'rally') {
       onCreateRally({
-        targetX: targetTile.x,
-        targetY: targetTile.y,
+        targetX: destX,
+        targetY: destY,
         prepSeconds,
         heroId,
         attachDragon,
@@ -98,12 +104,13 @@ export function MarchComposerModal({
       });
     } else {
       onDispatchMarch({
-        targetX: targetTile.x,
-        targetY: targetTile.y,
+        targetX: destX,
+        targetY: destY,
         missionType: initialMission,
         heroId,
         attachDragon,
         troops,
+        bossId: targetBoss?.id,
       });
     }
     onClose();
@@ -115,10 +122,14 @@ export function MarchComposerModal({
         <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
           <div>
             <p className="text-xs text-[#D4AF37]">
-              {mode === 'rally' ? 'Call Alliance Rally' : `Dispatch ${initialMission} Legion`}
+              {mode === 'rally'
+                ? 'Call Alliance Rally'
+                : targetBoss
+                  ? `Dispatch Wyrm Hunt (${targetBoss.name})`
+                  : `Dispatch ${initialMission} Legion`}
             </p>
             <h2 className="font-display text-lg font-bold text-[#ECE6D8]">
-              Target: {targetTile.label} ({targetTile.x}, {targetTile.y})
+              Target: {targetBoss ? targetBoss.name : targetTile.label} ({destX}, {destY})
             </h2>
           </div>
           <button

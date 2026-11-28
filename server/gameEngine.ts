@@ -1,22 +1,27 @@
 import crypto from 'crypto';
 import {
   ActiveBattle,
+  ActiveWeatherZone,
   AdminEmpireMutation,
   Alliance,
   BANNER_COLORS,
   BattleReport,
+  BountyContract,
   BUILDING_CONFIGS,
   BuildingId,
   ChatMessage,
   DragonAspect,
   DragonShoutType,
+  EmperorDecree,
   Empire,
   EmpireClass,
   getBuildingUpgradeCost,
   getBuildingUpgradeSeconds,
   getDragonEmpowerCost,
+  getGearCraftCost,
   getHeroUpgradeCost,
   getTechCost,
+  getTradeExchangeRatio,
   HERO_CONFIGS,
   HeroId,
   MAP_SIZE,
@@ -30,14 +35,22 @@ import {
   RoomSummary,
   SavedProfilePayload,
   ScoutReport,
+  SHOP_ITEMS,
+  ShopItemId,
   SOVEREIGN_QUESTS,
+  STARTING_DIAMONDS,
   TECH_CONFIGS,
   TechId,
+  THRONE_COORD,
   TileType,
   totalTroops,
+  TradeOffer,
+  TRAP_CONFIGS,
   TROOP_CONFIGS,
   TroopBag,
   TroopType,
+  WallTrapBag,
+  WorldBoss,
 } from '../src/shared/gameTypes';
 
 const RESOURCE_KEYS: ResourceType[] = ['food', 'timber', 'iron', 'gold'];
@@ -52,13 +65,20 @@ interface RoomState {
   lastTickAt: number;
   lastCombatTickAt: number;
   lastAiTickAt: number;
-  tiles: MapTile[];
+  lastWorldTickAt: number;
+  aiBatchCursor: number;
+  tiles: Map<string, MapTile>; // Sparse spatial tiles keyed by "x,y"
   empires: Map<string, Empire>;
-  sessions: Map<string, string>; // sessionToken -> empireId
+  sessions: Map<string, string>;
   marches: Map<string, March>;
   rallies: Map<string, Rally>;
   battles: Map<string, ActiveBattle>;
   alliances: Map<string, Alliance>;
+  tradeOffers: Map<string, TradeOffer>;
+  worldBosses: Map<string, WorldBoss>;
+  weatherZones: ActiveWeatherZone[];
+  bounties: Map<string, BountyContract>;
+  activeDecree: EmperorDecree | null;
   chat: ChatMessage[];
   reports: BattleReport[];
   scoutReports: ScoutReport[];
@@ -71,6 +91,10 @@ export interface DispatchListener {
     empireId: string,
     event: { kind: 'info' | 'warning' | 'battle' | 'victory'; title: string; detail: string }
   ) => void;
+}
+
+function tileKey(x: number, y: number): string {
+  return `${x},${y}`;
 }
 
 function uid(prefix: string): string {
@@ -135,8 +159,7 @@ export class GameEngine {
         if (emp.isAI) aiCount++;
         else humanCount++;
       }
-      const center = Math.floor(MAP_SIZE / 2);
-      const throne = this.getTile(room, center, center);
+      const throne = this.getTile(room, THRONE_COORD, THRONE_COORD);
       let throneHolder = 'Imperial Guard';
       if (throne?.ownerAllianceId) {
         const al = room.alliances.get(throne.ownerAllianceId);
@@ -165,36 +188,26 @@ export class GameEngine {
     if (existing) return existing;
 
     const now = Date.now();
-    const tiles: MapTile[] = [];
-    for (let y = 0; y < MAP_SIZE; y++) {
-      for (let x = 0; x < MAP_SIZE; x++) {
-        tiles.push({
-          x,
-          y,
-          type: 'PLAINS',
-          label: `Sector (${x}, ${y})`,
-          level: 1,
-          ownerEmpireId: null,
-          ownerAllianceId: null,
-          resourceRemaining: 0,
-          garrison: emptyTroops(),
-        });
-      }
-    }
-
     const room: RoomState = {
       roomId: cleanId,
       createdAt: now,
       lastTickAt: now,
       lastCombatTickAt: now,
       lastAiTickAt: now,
-      tiles,
+      lastWorldTickAt: now,
+      aiBatchCursor: 0,
+      tiles: new Map<string, MapTile>(),
       empires: new Map(),
       sessions: new Map(),
       marches: new Map(),
       rallies: new Map(),
       battles: new Map(),
       alliances: new Map(),
+      tradeOffers: new Map(),
+      worldBosses: new Map(),
+      weatherZones: [],
+      bounties: new Map(),
+      activeDecree: null,
       chat: [],
       reports: [],
       scoutReports: [],
@@ -202,49 +215,105 @@ export class GameEngine {
 
     this.populateMapFeatures(room);
     this.seedAiWarlords(room);
+    this.seedWorldBossesAndWeather(room);
+    this.seedInitialTradeOffers(room);
     this.rooms.set(cleanId, room);
     return room;
   }
 
   private getTile(room: RoomState, x: number, y: number): MapTile | undefined {
     if (x < 0 || y < 0 || x >= MAP_SIZE || y >= MAP_SIZE) return undefined;
-    return room.tiles[y * MAP_SIZE + x];
+    return room.tiles.get(tileKey(x, y));
+  }
+
+  private getTileOrPlains(room: RoomState, x: number, y: number): MapTile | undefined {
+    if (x < 0 || y < 0 || x >= MAP_SIZE || y >= MAP_SIZE) return undefined;
+    const existing = room.tiles.get(tileKey(x, y));
+    if (existing) return existing;
+    return {
+      x,
+      y,
+      type: 'PLAINS',
+      label: `Sector (${x}m, ${y}m)`,
+      level: 1,
+      ownerEmpireId: null,
+      ownerAllianceId: null,
+      resourceRemaining: 0,
+      garrison: emptyTroops(),
+    };
+  }
+
+  private setTile(room: RoomState, tile: MapTile): void {
+    room.tiles.set(tileKey(tile.x, tile.y), tile);
   }
 
   private populateMapFeatures(room: RoomState): void {
-    const center = Math.floor(MAP_SIZE / 2); // (48, 48)
-    const throne = this.getTile(room, center, center);
-    if (throne) {
-      throne.type = 'IMPERIAL_THRONE';
-      throne.label = 'Imperial Throne of Ice & Fire';
-      throne.level = 15;
-      throne.garrison = { infantry: 380, cavalry: 250, archers: 270, siege: 90 };
-      throne.buffText = '+30% All Resource Output & Realm Sovereignty';
-    }
+    this.setTile(room, {
+      x: THRONE_COORD,
+      y: THRONE_COORD,
+      type: 'IMPERIAL_THRONE',
+      label: 'Imperial Throne of Ice & Fire',
+      level: 15,
+      ownerEmpireId: null,
+      ownerAllianceId: null,
+      resourceRemaining: 0,
+      garrison: { infantry: 420, cavalry: 280, archers: 300, siege: 100 },
+      buffText: '+30% All Resource Output & Emperor Decrees',
+    });
 
-    // 8 Ancient Sanctuaries across the 96x96 Ice & Fire Provinces
+    // 12 Ancient Sanctuaries spread across the 1 km x 1 km Ice & Fire realm
     const sanctuaries: Array<{ x: number; y: number; label: string; buffText: string }> = [
-      { x: 24, y: 24, label: 'Frostpeak Citadel', buffText: '+20% Glacial Defense & Armor' },
-      { x: 72, y: 24, label: 'Wyrmfire Altar', buffText: '+25% Dragon & Hero Skill Fury' },
-      { x: 24, y: 72, label: 'Sovereign Granary Keep', buffText: '+30% Empire Resource Yield' },
-      { x: 72, y: 72, label: 'Ironbound Bastion', buffText: '+20% Legion Attack Power' },
-      { x: 48, y: 18, label: 'Northwatch Stronghold', buffText: '+18% March & Rally Speed' },
-      { x: 48, y: 78, label: 'Sunstone Treasury', buffText: '+35% Gold & Crystal Output' },
-      { x: 18, y: 48, label: 'Emerald Rampart', buffText: '+20% Cavalry & Gather Yield' },
-      { x: 78, y: 48, label: 'Obsidian Spire', buffText: '+25% Siege & Archer Power' },
+      { x: 240, y: 240, label: 'Frostpeak Citadel', buffText: '+20% Glacial Defense & Armor' },
+      { x: 760, y: 240, label: 'Wyrmfire Altar', buffText: '+25% Dragon & Hero Skill Fury' },
+      { x: 240, y: 760, label: 'Sovereign Granary Keep', buffText: '+30% Empire Resource Yield' },
+      { x: 760, y: 760, label: 'Ironbound Bastion', buffText: '+20% Legion Attack Power' },
+      { x: 500, y: 180, label: 'Northwatch Stronghold', buffText: '+18% March & Rally Speed' },
+      { x: 500, y: 820, label: 'Sunstone Treasury', buffText: '+35% Gold & Crystal Output' },
+      { x: 180, y: 500, label: 'Emerald Rampart', buffText: '+20% Cavalry & Gather Yield' },
+      { x: 820, y: 500, label: 'Obsidian Spire', buffText: '+25% Siege & Archer Power' },
+      { x: 370, y: 370, label: 'Glacier Gate', buffText: '+15% All Garrison Defense' },
+      { x: 630, y: 370, label: 'Cinder Bastion', buffText: '+18% Fire Wyrm Fury' },
+      { x: 370, y: 630, label: 'Verdant Keep', buffText: '+20% Harvest Yield' },
+      { x: 630, y: 630, label: 'Valyrian Vault', buffText: '+25% Gold Minting' },
     ];
     for (const s of sanctuaries) {
-      const tile = this.getTile(room, s.x, s.y);
-      if (tile) {
-        tile.type = 'SANCTUARY';
-        tile.label = s.label;
-        tile.level = 8;
-        tile.garrison = { infantry: 140, cavalry: 95, archers: 115, siege: 30 };
-        tile.buffText = s.buffText;
-      }
+      this.setTile(room, {
+        x: s.x,
+        y: s.y,
+        type: 'SANCTUARY',
+        label: s.label,
+        level: 8,
+        ownerEmpireId: null,
+        ownerAllianceId: null,
+        resourceRemaining: 0,
+        garrison: { infantry: 140, cavalry: 95, archers: 115, siege: 30 },
+        buffText: s.buffText,
+      });
     }
 
-    // 340 Rich Resource Veins across the 96x96 map
+    // 4 Grand Trade Outposts radiating from the Heartland
+    const outposts = [
+      { x: 360, y: 500, label: 'Westgate Trade Bazaar' },
+      { x: 640, y: 500, label: 'Ashport Caravan Hub' },
+      { x: 500, y: 360, label: 'Frostbridge Exchange' },
+      { x: 500, y: 640, label: 'Goldcrown Caravanserai' },
+    ];
+    for (const o of outposts) {
+      this.setTile(room, {
+        x: o.x,
+        y: o.y,
+        type: 'TRADE_OUTPOST',
+        label: o.label,
+        level: 6,
+        ownerEmpireId: null,
+        ownerAllianceId: null,
+        resourceRemaining: 0,
+        garrison: { infantry: 80, cavalry: 60, archers: 60, siege: 10 },
+        buffText: 'Realm Market Hub · +15% Caravan Gold',
+      });
+    }
+
+    // 180 Rich Resource Veins distributed across 1000x1000
     const nodeTypes: Array<{ type: TileType; label: string }> = [
       { type: 'FARM_NODE', label: 'Fertile Wheatland' },
       { type: 'TIMBER_NODE', label: 'Ancient Pinewood' },
@@ -260,19 +329,36 @@ export class GameEngine {
     };
 
     let attempts = 0;
-    while (placed < 340 && attempts < 3600) {
+    while (placed < 180 && attempts < 2400) {
       attempts++;
-      const x = Math.floor(nextRand() * MAP_SIZE);
-      const y = Math.floor(nextRand() * MAP_SIZE);
-      const tile = this.getTile(room, x, y);
-      if (!tile || tile.type !== 'PLAINS') continue;
-      if (dist(x, y, center, center) < 4) continue;
+      const x = 40 + Math.floor(nextRand() * (MAP_SIZE - 80));
+      const y = 40 + Math.floor(nextRand() * (MAP_SIZE - 80));
+      if (this.getTile(room, x, y)) continue;
+      if (dist(x, y, THRONE_COORD, THRONE_COORD) < 35) continue;
+
+      let nearLandmark = false;
+      for (const t of room.tiles.values()) {
+        if (dist(x, y, t.x, t.y) < 22) {
+          nearLandmark = true;
+          break;
+        }
+      }
+      if (nearLandmark) continue;
+
       const spec = nodeTypes[placed % nodeTypes.length];
-      const level = Math.min(7, Math.max(1, Math.round(8 - dist(x, y, center, center) / 8)));
-      tile.type = spec.type;
-      tile.label = `${spec.label} Lv.${level}`;
-      tile.level = level;
-      tile.resourceRemaining = 800 + level * 600;
+      const d = dist(x, y, THRONE_COORD, THRONE_COORD);
+      const level = Math.min(8, Math.max(1, Math.round(9 - d / 75)));
+      this.setTile(room, {
+        x,
+        y,
+        type: spec.type,
+        label: `${spec.label} Lv.${level}`,
+        level,
+        ownerEmpireId: null,
+        ownerAllianceId: null,
+        resourceRemaining: 1400 + level * 900,
+        garrison: emptyTroops(),
+      });
       placed++;
     }
   }
@@ -311,48 +397,83 @@ export class GameEngine {
       territoryCount: 0,
     };
 
+    const dawnAlliance: Alliance = {
+      id: uid('al'),
+      name: 'Silver Dawn',
+      tag: 'DAWN',
+      motto: 'Merchants, knights, and sky-wyrms in covenant.',
+      color: '#3B82F6',
+      leaderEmpireId: '',
+      memberIds: [],
+      territoryCount: 0,
+    };
+
     room.alliances.set(ironAlliance.id, ironAlliance);
     room.alliances.set(ashAlliance.id, ashAlliance);
     room.alliances.set(vanguardAlliance.id, vanguardAlliance);
+    room.alliances.set(dawnAlliance.id, dawnAlliance);
 
-    const aiSpecs = [
-      { name: 'Lord Malakor', x: 14, y: 15, color: '#DC2626', alliance: ironAlliance, powerTier: 2 },
-      { name: 'Duchess Vespera', x: 18, y: 78, color: '#DC2626', alliance: ironAlliance, powerTier: 2 },
-      { name: 'Sir Mordred', x: 12, y: 48, color: '#DC2626', alliance: ironAlliance, powerTier: 1 },
-      { name: 'Warchief Kaelen', x: 78, y: 15, color: '#F59E0B', alliance: ashAlliance, powerTier: 2 },
-      { name: 'Baroness Lyra', x: 78, y: 78, color: '#F59E0B', alliance: ashAlliance, powerTier: 2 },
-      { name: 'General Ignar', x: 84, y: 46, color: '#F59E0B', alliance: ashAlliance, powerTier: 1 },
-      { name: 'Sir Gareth', x: 36, y: 14, color: '#10B981', alliance: vanguardAlliance, powerTier: 1 },
-      { name: 'Lady Astrid', x: 60, y: 82, color: '#10B981', alliance: vanguardAlliance, powerTier: 2 },
-      { name: 'Count Orlov', x: 34, y: 66, color: '#3B82F6', alliance: vanguardAlliance, powerTier: 2 },
-      { name: 'Magister Thalor', x: 65, y: 32, color: '#DC2626', alliance: ironAlliance, powerTier: 2 },
+    const alliancesList = [ironAlliance, ashAlliance, vanguardAlliance, dawnAlliance];
+    const botNames = [
+      'Lord Malakor', 'Duchess Vespera', 'Sir Mordred', 'Warchief Kaelen',
+      'Baroness Lyra', 'General Ignar', 'Sir Gareth', 'Lady Astrid',
+      'Count Orlov', 'Magister Thalor', 'Duke Fenris', 'Valkyrie Isolde',
+      'Jarlsen Frost', 'Commander Raze', 'Lady Evelyn', 'Lord Draven',
+      'Marshal Torin', 'Highlord Vance', 'Baroness Nyx', 'Sir Cassian',
+      'Warden Solis', 'Lady Freyja', 'Lord Zephyr', 'Captain Roland',
+      'Archduke Cinder', 'Dame Ravenna', 'Warlord Thrain', 'Marquis Alaric',
     ];
 
-    for (const spec of aiSpecs) {
+    // Seed 28 AI Warlords across the 1 km x 1 km map
+    let seed = 9191;
+    const nextRand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    for (let i = 0; i < botNames.length; i++) {
+      const alliance = alliancesList[i % alliancesList.length];
+      const angle = (i / botNames.length) * Math.PI * 2 + nextRand() * 0.28;
+      const radius = 150 + (i % 4) * 85 + Math.floor(nextRand() * 45);
+      let bx = Math.max(70, Math.min(MAP_SIZE - 70, Math.round(THRONE_COORD + Math.cos(angle) * radius)));
+      let by = Math.max(70, Math.min(MAP_SIZE - 70, Math.round(THRONE_COORD + Math.sin(angle) * radius)));
+
+      while (this.getTile(room, bx, by)) {
+        bx = Math.max(70, Math.min(MAP_SIZE - 70, bx + 18));
+        by = Math.max(70, Math.min(MAP_SIZE - 70, by + 14));
+      }
+
+      const powerTier = (i % 3) + 1;
       const emp = this.createEmpireObject({
         id: uid('emp'),
-        name: spec.name,
-        bannerColor: spec.color,
+        name: botNames[i],
+        bannerColor: alliance.color,
         isAI: true,
-        x: spec.x,
-        y: spec.y,
-        allianceId: spec.alliance.id,
-        starterTier: spec.powerTier,
+        x: bx,
+        y: by,
+        allianceId: alliance.id,
+        starterTier: powerTier,
+      });
+      if (i % 5 === 0) {
+        emp.shieldUntil = Date.now() + 2 * 3600 * 1000;
+      }
+
+      this.setTile(room, {
+        x: emp.x,
+        y: emp.y,
+        type: 'CITADEL',
+        label: `${emp.name}'s Citadel`,
+        level: emp.buildings.keep.level,
+        ownerEmpireId: emp.id,
+        ownerAllianceId: emp.allianceId,
+        resourceRemaining: 0,
+        garrison: emptyTroops(),
       });
 
-      const tile = this.getTile(room, emp.x, emp.y);
-      if (tile) {
-        tile.type = 'CITADEL';
-        tile.label = `${emp.name}'s Citadel`;
-        tile.level = emp.buildings.keep.level;
-        tile.ownerEmpireId = emp.id;
-        tile.ownerAllianceId = emp.allianceId;
+      if (!alliance.leaderEmpireId) {
+        alliance.leaderEmpireId = emp.id;
       }
-
-      if (!spec.alliance.leaderEmpireId) {
-        spec.alliance.leaderEmpireId = emp.id;
-      }
-      spec.alliance.memberIds.push(emp.id);
+      alliance.memberIds.push(emp.id);
       room.empires.set(emp.id, emp);
       this.recalculateEmpireStats(room, emp);
     }
@@ -363,34 +484,38 @@ export class GameEngine {
       name: 'Sovereign Citadel',
       bannerColor: '#D4AF37',
       isAI: false,
-      x: 56,
-      y: 56,
+      x: 560,
+      y: 560,
       allianceId: null,
       starterTier: 3,
     });
     adminCitadel.isAdminEmpire = true;
     adminCitadel.autoPilot = true;
     adminCitadel.empireClass = 'raider';
-    adminCitadel.resources = { food: 4500, timber: 4500, iron: 4000, gold: 3500 };
+    adminCitadel.diamonds = 5000;
+    adminCitadel.resources = { food: 6500, timber: 6500, iron: 6000, gold: 5500 };
     adminCitadel.scrolls = 5;
-    adminCitadel.crystals = 120;
-    adminCitadel.medals = 80;
+    adminCitadel.crystals = 140;
+    adminCitadel.medals = 90;
     adminCitadel.dragon.level = 3;
     adminCitadel.dragon.name = 'Obsidian Sovereign Wyrm';
     adminCitadel.heroes.seraphina.unlocked = true;
     adminCitadel.heroes.lionheart.unlocked = true;
-    adminCitadel.troops = { infantry: 280, cavalry: 190, archers: 210, siege: 50 };
+    adminCitadel.troops = { infantry: 320, cavalry: 220, archers: 240, siege: 60 };
     adminCitadel.lastAutoAction = 'Autonomous Garrison Initialized';
 
-    const adminTile = this.getTile(room, adminCitadel.x, adminCitadel.y);
-    if (adminTile) {
-      adminTile.type = 'CITADEL';
-      adminTile.label = `${adminCitadel.name} (Admin)`;
-      adminTile.level = adminCitadel.buildings.keep.level;
-      adminTile.ownerEmpireId = adminCitadel.id;
-      adminTile.ownerAllianceId = null;
-      adminTile.buffText = 'Automated Sovereign Admin Citadel';
-    }
+    this.setTile(room, {
+      x: adminCitadel.x,
+      y: adminCitadel.y,
+      type: 'CITADEL',
+      label: `${adminCitadel.name} (Admin)`,
+      level: adminCitadel.buildings.keep.level,
+      ownerEmpireId: adminCitadel.id,
+      ownerAllianceId: null,
+      resourceRemaining: 0,
+      garrison: emptyTroops(),
+      buffText: 'Automated Sovereign Admin Citadel',
+    });
     room.empires.set(adminCitadel.id, adminCitadel);
     this.recalculateEmpireStats(room, adminCitadel);
 
@@ -402,7 +527,90 @@ export class GameEngine {
       senderId: 'system',
       senderName: 'Imperial Herald',
       senderTag: 'REALM',
-      text: 'The 96×96 Reign of Ice & Fire has begun! The Sovereign Admin Citadel patrols (56, 56) while the Imperial Throne awaits at (48, 48).',
+      text: 'The 1 km × 1 km (1000×1000) 3D Realm of Ice & Fire has awakened with 28 Warlords, Trade Outposts, World Boss Dragons, and 1,000 Starting Diamonds!',
+    });
+  }
+
+  private seedWorldBossesAndWeather(room: RoomState): void {
+    const now = Date.now();
+    const bossSpecs: Array<{ name: string; aspect: DragonAspect; x: number; y: number; level: number }> = [
+      { name: 'Glacial Leviathan Skadi', aspect: 'ice', x: 290, y: 210, level: 8 },
+      { name: 'Volcanic Dreadwing Balerion', aspect: 'fire', x: 720, y: 290, level: 10 },
+      { name: 'Obsidian Elder Vaelor', aspect: 'fire', x: 710, y: 710, level: 12 },
+      { name: 'Rimefrost Hydra Boreas', aspect: 'ice', x: 260, y: 690, level: 9 },
+    ];
+    for (const b of bossSpecs) {
+      const maxHp = 4500 + b.level * 1200;
+      const boss: WorldBoss = {
+        id: uid('boss'),
+        name: b.name,
+        aspect: b.aspect,
+        x: b.x,
+        y: b.y,
+        hp: maxHp,
+        maxHp,
+        level: b.level,
+        rewardDiamonds: 45 + b.level * 4,
+        rewardRelicShards: 4 + Math.floor(b.level / 2),
+        spawnedAt: now,
+      };
+      room.worldBosses.set(boss.id, boss);
+    }
+
+    room.weatherZones = [
+      {
+        id: uid('wx'),
+        kind: 'frost_blizzard',
+        label: 'Northern Frost Blizzard',
+        x: 280,
+        y: 260,
+        radius: 110,
+        expiresAt: now + 240000,
+      },
+      {
+        id: uid('wx'),
+        kind: 'ashfire_storm',
+        label: 'Ashen Wyrmfire Tempest',
+        x: 730,
+        y: 620,
+        radius: 115,
+        expiresAt: now + 240000,
+      },
+      {
+        id: uid('wx'),
+        kind: 'frost_blizzard',
+        label: 'Heartland Rime Front',
+        x: 420,
+        y: 380,
+        radius: 85,
+        expiresAt: now + 180000,
+      },
+    ];
+  }
+
+  private seedInitialTradeOffers(room: RoomState): void {
+    const bots = Array.from(room.empires.values()).filter((e) => e.isAI).slice(0, 4);
+    const pairs: Array<{ off: ResourceType; offAmt: number; want: ResourceType; wantAmt: number }> = [
+      { off: 'iron', offAmt: 800, want: 'food', wantAmt: 750 },
+      { off: 'timber', offAmt: 1000, want: 'gold', wantAmt: 620 },
+      { off: 'gold', offAmt: 600, want: 'iron', wantAmt: 850 },
+      { off: 'food', offAmt: 1200, want: 'timber', wantAmt: 950 },
+    ];
+    bots.forEach((bot, idx) => {
+      const p = pairs[idx % pairs.length];
+      const offer: TradeOffer = {
+        id: uid('trd'),
+        sellerEmpireId: bot.id,
+        sellerName: bot.name,
+        sellerX: bot.x,
+        sellerY: bot.y,
+        offerResource: p.off,
+        offerAmount: p.offAmt,
+        wantResource: p.want,
+        wantAmount: p.wantAmt,
+        createdAt: Date.now(),
+      };
+      room.tradeOffers.set(offer.id, offer);
     });
   }
 
@@ -464,19 +672,35 @@ export class GameEngine {
       x: opts.x,
       y: opts.y,
       empireClass: opts.isAI ? 'raider' : 'none',
-      resources: { food: 1500, timber: 1500, iron: 1200, gold: 1000 },
-      productionRates: { food: 14, timber: 14, iron: 11, gold: 9 },
+      resources: { food: 1800, timber: 1800, iron: 1400, gold: 1200 },
+      productionRates: { food: 16, timber: 16, iron: 13, gold: 10 },
+      diamonds: opts.isAI ? 200 : STARTING_DIAMONDS,
+      starterDiamondsGranted: true,
+      shieldUntil: 0,
+      inventory: {
+        targetedTeleports: opts.isAI ? 0 : 1,
+        randomTeleports: opts.isAI ? 0 : 2,
+        shields8h: opts.isAI ? 0 : 1,
+        shields24h: 0,
+        speedups: opts.isAI ? 0 : 2,
+      },
       scrolls: opts.isAI ? 0 : 3,
       crystals: opts.isAI ? 20 : 40,
       medals: opts.isAI ? 10 : 25,
+      relicShards: opts.isAI ? 2 : 4,
+      honorPoints: 0,
+      bossDamageTotal: 0,
       buildings,
       research,
       activeResearch: null,
       troops,
+      woundedTroops: emptyTroops(),
+      wallTraps: { caltrops: opts.isAI ? lvl * 8 : 10, fireOil: opts.isAI ? lvl * 4 : 5, ballistae: 0 },
+      forgedGear: { weaponLevel: 0, armorLevel: 0, relicLevel: 0 },
       heroes,
       dragon: {
         name: opts.isAI ? 'Ashfang Wyrm' : 'Frostfire Wyrm',
-        aspect: opts.x < 32 && opts.y < 32 ? 'ice' : 'fire',
+        aspect: opts.x < 500 && opts.y < 500 ? 'ice' : 'fire',
         level: opts.isAI ? lvl : 1,
         breathCharge: 75,
         assignedMarchId: null,
@@ -493,25 +717,30 @@ export class GameEngine {
     };
   }
 
-  private findFreeSpawnCoordinate(room: RoomState): { x: number; y: number } {
-    const center = Math.floor(MAP_SIZE / 2);
-    for (let attempt = 0; attempt < 450; attempt++) {
-      const x = 6 + Math.floor(Math.random() * (MAP_SIZE - 12));
-      const y = 6 + Math.floor(Math.random() * (MAP_SIZE - 12));
-      const tile = this.getTile(room, x, y);
-      if (!tile || tile.type !== 'PLAINS') continue;
-      if (dist(x, y, center, center) < 10) continue;
+  private findFreeSpawnCoordinate(room: RoomState, minClearance = 24): { x: number; y: number } {
+    for (let attempt = 0; attempt < 600; attempt++) {
+      const x = 70 + Math.floor(Math.random() * (MAP_SIZE - 140));
+      const y = 70 + Math.floor(Math.random() * (MAP_SIZE - 140));
+      if (this.getTile(room, x, y)) continue;
+      if (dist(x, y, THRONE_COORD, THRONE_COORD) < 48) continue;
 
       let tooClose = false;
       for (const emp of room.empires.values()) {
-        if (dist(x, y, emp.x, emp.y) < 7) {
+        if (dist(x, y, emp.x, emp.y) < minClearance) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+      for (const t of room.tiles.values()) {
+        if (t.type !== 'CITADEL' && dist(x, y, t.x, t.y) < 10) {
           tooClose = true;
           break;
         }
       }
       if (!tooClose) return { x, y };
     }
-    return { x: 30, y: 48 };
+    return { x: 220, y: 500 };
   }
 
   private applySavedProfile(emp: Empire, saved: SavedProfilePayload): void {
@@ -532,6 +761,37 @@ export class GameEngine {
         cavalry: Math.max(0, Math.floor(Number(saved.troops.cavalry || 0))),
         archers: Math.max(0, Math.floor(Number(saved.troops.archers || 0))),
         siege: Math.max(0, Math.floor(Number(saved.troops.siege || 0))),
+      };
+    }
+    if (saved.woundedTroops) {
+      emp.woundedTroops = {
+        infantry: Math.max(0, Math.floor(Number(saved.woundedTroops.infantry || 0))),
+        cavalry: Math.max(0, Math.floor(Number(saved.woundedTroops.cavalry || 0))),
+        archers: Math.max(0, Math.floor(Number(saved.woundedTroops.archers || 0))),
+        siege: Math.max(0, Math.floor(Number(saved.woundedTroops.siege || 0))),
+      };
+    }
+    if (saved.wallTraps) {
+      emp.wallTraps = {
+        caltrops: Math.max(0, Math.floor(Number(saved.wallTraps.caltrops || 0))),
+        fireOil: Math.max(0, Math.floor(Number(saved.wallTraps.fireOil || 0))),
+        ballistae: Math.max(0, Math.floor(Number(saved.wallTraps.ballistae || 0))),
+      };
+    }
+    if (saved.inventory) {
+      emp.inventory = {
+        targetedTeleports: Math.max(0, Math.floor(Number(saved.inventory.targetedTeleports ?? 1))),
+        randomTeleports: Math.max(0, Math.floor(Number(saved.inventory.randomTeleports ?? 2))),
+        shields8h: Math.max(0, Math.floor(Number(saved.inventory.shields8h ?? 1))),
+        shields24h: Math.max(0, Math.floor(Number(saved.inventory.shields24h ?? 0))),
+        speedups: Math.max(0, Math.floor(Number(saved.inventory.speedups ?? 2))),
+      };
+    }
+    if (saved.forgedGear) {
+      emp.forgedGear = {
+        weaponLevel: Math.max(0, Math.min(10, Math.floor(Number(saved.forgedGear.weaponLevel || 0)))),
+        armorLevel: Math.max(0, Math.min(10, Math.floor(Number(saved.forgedGear.armorLevel || 0)))),
+        relicLevel: Math.max(0, Math.min(10, Math.floor(Number(saved.forgedGear.relicLevel || 0)))),
       };
     }
     if (saved.buildingLevels) {
@@ -560,9 +820,19 @@ export class GameEngine {
     if (Array.isArray(saved.claimedQuests)) {
       emp.claimedQuests = saved.claimedQuests.slice(0, 20);
     }
+
+    const granted = Boolean(saved.starterDiamondsGranted);
+    const baseDiamonds = Math.max(0, Math.floor(Number(saved.diamonds ?? 0)));
+    emp.diamonds = granted ? baseDiamonds : Math.max(STARTING_DIAMONDS, baseDiamonds + STARTING_DIAMONDS);
+    emp.starterDiamondsGranted = true;
+    emp.shieldUntil = Math.max(0, Math.floor(Number(saved.shieldUntil ?? 0)));
+
     emp.scrolls = Math.max(0, Math.floor(Number(saved.scrolls ?? emp.scrolls)));
     emp.crystals = Math.max(0, Math.floor(Number(saved.crystals ?? emp.crystals)));
     emp.medals = Math.max(0, Math.floor(Number(saved.medals ?? emp.medals)));
+    emp.relicShards = Math.max(0, Math.floor(Number(saved.relicShards ?? emp.relicShards)));
+    emp.honorPoints = Math.max(0, Math.floor(Number(saved.honorPoints ?? emp.honorPoints)));
+    emp.bossDamageTotal = Math.max(0, Math.floor(Number(saved.bossDamageTotal ?? emp.bossDamageTotal)));
     emp.kills = Math.max(0, Math.floor(Number(saved.kills ?? emp.kills)));
     emp.dragon.level = Math.max(1, Math.min(15, Math.floor(Number(saved.dragonLevel || 1))));
     emp.dragon.aspect = saved.dragonAspect === 'ice' ? 'ice' : 'fire';
@@ -584,7 +854,6 @@ export class GameEngine {
       ? payload.bannerColor
       : BANNER_COLORS[0].hex;
 
-    // 1. Authorized Admin Citadel Claim
     if (payload.claimAdminCitadel) {
       const adminEmp = room.empires.get('admin_sovereign');
       if (adminEmp) {
@@ -600,7 +869,6 @@ export class GameEngine {
       }
     }
 
-    // 2. Existing Session Token Reconnect
     if (payload.sessionToken) {
       const existingEmpId = room.sessions.get(payload.sessionToken);
       if (existingEmpId && room.empires.has(existingEmpId)) {
@@ -614,7 +882,6 @@ export class GameEngine {
       }
     }
 
-    // 3. Reconnect by authenticated Firebase UID if already spawned in this room
     if (payload.firebaseUid) {
       for (const emp of room.empires.values()) {
         if (!emp.isAI && emp.uid === payload.firebaseUid) {
@@ -649,14 +916,17 @@ export class GameEngine {
       this.applySavedProfile(empire, payload.savedProfile);
     }
 
-    const tile = this.getTile(room, spawn.x, spawn.y);
-    if (tile) {
-      tile.type = 'CITADEL';
-      tile.label = `${empire.name}'s Citadel`;
-      tile.level = empire.buildings.keep.level;
-      tile.ownerEmpireId = empire.id;
-      tile.ownerAllianceId = null;
-    }
+    this.setTile(room, {
+      x: spawn.x,
+      y: spawn.y,
+      type: 'CITADEL',
+      label: `${empire.name}'s Citadel`,
+      level: empire.buildings.keep.level,
+      ownerEmpireId: empire.id,
+      ownerAllianceId: null,
+      resourceRemaining: 0,
+      garrison: emptyTroops(),
+    });
 
     room.empires.set(empire.id, empire);
     room.sessions.set(sessionToken, empire.id);
@@ -670,7 +940,7 @@ export class GameEngine {
       senderId: 'system',
       senderName: 'Imperial Herald',
       senderTag: 'REALM',
-      text: `${empire.name} raised a fortified Citadel at (${empire.x}, ${empire.y}).`,
+      text: `${empire.name} raised a fortified Citadel at (${empire.x}, ${empire.y}) with 1,000 Diamonds!`,
     });
     if (room.chat.length > 80) room.chat.shift();
 
@@ -692,16 +962,25 @@ export class GameEngine {
   }
 
   public getSnapshot(room: RoomState): RealmSnapshot {
+    const now = Date.now();
+    if (room.activeDecree && now >= room.activeDecree.expiresAt) {
+      room.activeDecree = null;
+    }
     return {
       roomId: room.roomId,
-      serverTime: Date.now(),
+      serverTime: now,
       mapSize: MAP_SIZE,
-      tiles: room.tiles,
+      tiles: Array.from(room.tiles.values()),
       empires: Array.from(room.empires.values()),
       marches: Array.from(room.marches.values()),
       rallies: Array.from(room.rallies.values()),
       battles: Array.from(room.battles.values()),
       alliances: Array.from(room.alliances.values()),
+      tradeOffers: Array.from(room.tradeOffers.values()).slice(-30),
+      worldBosses: Array.from(room.worldBosses.values()),
+      weatherZones: room.weatherZones.filter((w) => w.expiresAt > now),
+      bounties: Array.from(room.bounties.values()).slice(-20),
+      activeDecree: room.activeDecree,
       chat: room.chat.slice(-50),
       reports: room.reports.slice(-30),
       scoutReports: room.scoutReports.slice(-20),
@@ -717,7 +996,12 @@ export class GameEngine {
     let ecoMult = emp.empireClass === 'farmer' ? 1.35 : 1.0;
     let goldMult = emp.empireClass === 'trader' ? 1.4 : 1.0;
 
-    for (const tile of room.tiles) {
+    if (room.activeDecree && room.activeDecree.expiresAt > Date.now()) {
+      if (room.activeDecree.type === 'harvest_festival') ecoMult += 0.25;
+      if (room.activeDecree.type === 'imperial_tax') goldMult += 0.35;
+    }
+
+    for (const tile of room.tiles.values()) {
       const heldByPlayer =
         tile.ownerEmpireId === emp.id ||
         (emp.allianceId && tile.ownerAllianceId === emp.allianceId);
@@ -768,8 +1052,14 @@ export class GameEngine {
         heroPower += Math.round((260 + h.level * 170) * rarityMult);
       }
     }
+    const trapPower =
+      emp.wallTraps.caltrops * TRAP_CONFIGS.caltrops.power +
+      emp.wallTraps.fireOil * TRAP_CONFIGS.fireOil.power +
+      emp.wallTraps.ballistae * TRAP_CONFIGS.ballistae.power;
+    const gearPower =
+      (emp.forgedGear.weaponLevel + emp.forgedGear.armorLevel + emp.forgedGear.relicLevel) * 240;
     const dragonPower = 450 + emp.dragon.level * 340;
-    emp.powerScore = buildingPower + techPower + troopPower + heroPower + dragonPower;
+    emp.powerScore = buildingPower + techPower + troopPower + heroPower + dragonPower + trapPower + gearPower;
 
     const tile = this.getTile(room, emp.x, emp.y);
     if (tile) {
@@ -778,7 +1068,542 @@ export class GameEngine {
   }
 
   // ==========================================================================
-  // Player & AI Mutations
+  // Store, Teleportation, Peace Shield, Trade Center, Hospital, Traps & Forge
+  // ==========================================================================
+
+  public buyShopItem(room: RoomState, emp: Empire, itemId: ShopItemId, rawQty: number): string | null {
+    const item = SHOP_ITEMS.find((i) => i.id === itemId);
+    if (!item) return 'Unknown Imperial Store item.';
+    const qty = Math.max(1, Math.min(20, Math.floor(Number(rawQty || 1))));
+    const totalDiamonds = item.priceDiamonds * qty;
+
+    if (emp.diamonds < totalDiamonds) {
+      return `Need ${totalDiamonds} Diamonds (you have ${emp.diamonds}).`;
+    }
+    emp.diamonds -= totalDiamonds;
+
+    switch (item.id) {
+      case 'targeted_teleport':
+        emp.inventory.targetedTeleports += qty;
+        break;
+      case 'random_teleport':
+        emp.inventory.randomTeleports += qty;
+        break;
+      case 'shield_8h':
+        emp.inventory.shields8h += qty;
+        break;
+      case 'shield_24h':
+        emp.inventory.shields24h += qty;
+        break;
+      case 'speedup_pack':
+        emp.inventory.speedups += qty;
+        break;
+      case 'resource_chest':
+        emp.resources.food += 2500 * qty;
+        emp.resources.timber += 2500 * qty;
+        emp.resources.iron += 2000 * qty;
+        emp.resources.gold += 1800 * qty;
+        break;
+      case 'tavern_scroll':
+        emp.scrolls += qty;
+        break;
+      case 'dragon_crystals':
+        emp.crystals += 35 * qty;
+        emp.medals += 25 * qty;
+        break;
+      case 'heal_pack': {
+        for (const k of TROOP_KEYS) {
+          emp.troops[k] += emp.woundedTroops[k];
+          emp.woundedTroops[k] = 0;
+        }
+        emp.wallHp = Math.min(emp.maxWallHp, emp.wallHp + 800 * qty);
+        break;
+      }
+    }
+
+    this.recalculateEmpireStats(room, emp);
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'victory',
+        title: 'Store Purchase Complete',
+        detail: `Acquired ${qty}× ${item.name} for ${totalDiamonds} Diamonds.`,
+      });
+    }
+    return null;
+  }
+
+  public teleportEmpire(
+    room: RoomState,
+    emp: Empire,
+    payload: { mode: 'targeted' | 'random'; targetX?: number; targetY?: number }
+  ): string | null {
+    const activeBattle = Array.from(room.battles.values()).some(
+      (b) => !b.resolved && (b.attacker.empireId === emp.id || b.defender.empireId === emp.id)
+    );
+    if (activeBattle) {
+      return 'Cannot teleport your Citadel while engaged in an active battle.';
+    }
+
+    let destX = 0;
+    let destY = 0;
+
+    if (payload.mode === 'targeted') {
+      const tx = Math.floor(Number(payload.targetX));
+      const ty = Math.floor(Number(payload.targetY));
+      if (!Number.isFinite(tx) || !Number.isFinite(ty) || tx < 8 || ty < 8 || tx >= MAP_SIZE - 8 || ty >= MAP_SIZE - 8) {
+        return 'Choose a coordinate inside the playable realm (8..991).';
+      }
+      if (this.getTile(room, tx, ty)) {
+        return 'Target sector is already occupied by a Citadel, Sanctuary, or Resource Vein.';
+      }
+      if (dist(tx, ty, THRONE_COORD, THRONE_COORD) < 22) {
+        return 'Cannot teleport onto the Imperial Throne perimeter.';
+      }
+      for (const other of room.empires.values()) {
+        if (other.id !== emp.id && dist(tx, ty, other.x, other.y) < 8) {
+          return 'Too close to another Citadel. Leave at least 8m clearance.';
+        }
+      }
+
+      if (emp.inventory.targetedTeleports >= 1) {
+        emp.inventory.targetedTeleports -= 1;
+      } else if (emp.diamonds >= 250) {
+        emp.diamonds -= 250;
+      } else {
+        return 'Need 1 Targeted Teleport token or 250 Diamonds from the Store.';
+      }
+      destX = tx;
+      destY = ty;
+    } else {
+      if (emp.inventory.randomTeleports >= 1) {
+        emp.inventory.randomTeleports -= 1;
+      } else if (emp.diamonds >= 120) {
+        emp.diamonds -= 120;
+      } else {
+        return 'Need 1 Random Teleport token or 120 Diamonds from the Store.';
+      }
+      const coord = this.findFreeSpawnCoordinate(room, 16);
+      destX = coord.x;
+      destY = coord.y;
+    }
+
+    // Relocate sparse Citadel tile
+    const oldTile = this.getTile(room, emp.x, emp.y);
+    room.tiles.delete(tileKey(emp.x, emp.y));
+
+    emp.x = destX;
+    emp.y = destY;
+
+    this.setTile(room, {
+      x: destX,
+      y: destY,
+      type: 'CITADEL',
+      label: oldTile?.label || `${emp.name}'s Citadel`,
+      level: emp.buildings.keep.level,
+      ownerEmpireId: emp.id,
+      ownerAllianceId: emp.allianceId,
+      resourceRemaining: 0,
+      garrison: emptyTroops(),
+      buffText: oldTile?.buffText,
+    });
+
+    // Update any returning marches to return to the newly teleported Citadel
+    for (const march of room.marches.values()) {
+      if (march.empireId === emp.id && march.returning) {
+        march.targetX = destX;
+        march.targetY = destY;
+      }
+    }
+
+    this.recalculateEmpireStats(room, emp);
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'info',
+        title: 'Citadel Relocated',
+        detail: `${emp.name} teleported to (${destX}, ${destY}).`,
+      });
+    }
+    return null;
+  }
+
+  public activateShield(
+    room: RoomState,
+    emp: Empire,
+    payload: { duration: '8h' | '24h'; useInventory: boolean }
+  ): string | null {
+    const is24 = payload.duration === '24h';
+    const durationMs = is24 ? 24 * 3600 * 1000 : 8 * 3600 * 1000;
+    const diamondPrice = is24 ? 380 : 150;
+
+    if (payload.useInventory) {
+      if (is24) {
+        if (emp.inventory.shields24h < 1) return 'No 24h Peace Shields in inventory.';
+        emp.inventory.shields24h -= 1;
+      } else {
+        if (emp.inventory.shields8h < 1) return 'No 8h Peace Shields in inventory.';
+        emp.inventory.shields8h -= 1;
+      }
+    } else {
+      if (emp.diamonds < diamondPrice) {
+        return `Need ${diamondPrice} Diamonds for a ${payload.duration} Peace Shield.`;
+      }
+      emp.diamonds -= diamondPrice;
+    }
+
+    const now = Date.now();
+    emp.shieldUntil = Math.max(now, emp.shieldUntil) + durationMs;
+
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'victory',
+        title: 'Imperial Peace Shield Raised',
+        detail: `A glowing 3D barrier now guards your Citadel for ${payload.duration}.`,
+      });
+    }
+    return null;
+  }
+
+  public exchangeResources(
+    room: RoomState,
+    emp: Empire,
+    payload: { fromResource: ResourceType; toResource: ResourceType; amount: number }
+  ): string | null {
+    if (!RESOURCE_KEYS.includes(payload.fromResource) || !RESOURCE_KEYS.includes(payload.toResource)) {
+      return 'Invalid resource selection.';
+    }
+    if (payload.fromResource === payload.toResource) {
+      return 'Select two different resource types to exchange.';
+    }
+    const amt = Math.floor(Number(payload.amount));
+    if (!Number.isFinite(amt) || amt < 50 || amt > 100000) {
+      return 'Exchange between 50 and 100,000 units at a time.';
+    }
+    if (emp.resources[payload.fromResource] < amt) {
+      return `Insufficient ${payload.fromResource} in treasury.`;
+    }
+
+    const ratio = getTradeExchangeRatio(emp.buildings.tradeCenter.level, emp.empireClass);
+    const received = Math.max(1, Math.round(amt * ratio));
+
+    emp.resources[payload.fromResource] -= amt;
+    emp.resources[payload.toResource] += received;
+    this.recalculateEmpireStats(room, emp);
+
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'info',
+        title: 'Market Exchange Settled',
+        detail: `Converted ${amt.toLocaleString()} ${payload.fromResource} -> ${received.toLocaleString()} ${payload.toResource} (${Math.round(ratio * 100)}% rate).`,
+      });
+    }
+    return null;
+  }
+
+  public postTradeOffer(
+    room: RoomState,
+    emp: Empire,
+    payload: {
+      offerResource: ResourceType;
+      offerAmount: number;
+      wantResource: ResourceType;
+      wantAmount: number;
+    }
+  ): string | null {
+    if (!RESOURCE_KEYS.includes(payload.offerResource) || !RESOURCE_KEYS.includes(payload.wantResource)) {
+      return 'Invalid trade resource.';
+    }
+    if (payload.offerResource === payload.wantResource) {
+      return 'Offered and requested resources must differ.';
+    }
+    const offerAmt = Math.floor(Number(payload.offerAmount));
+    const wantAmt = Math.floor(Number(payload.wantAmount));
+    if (!Number.isFinite(offerAmt) || offerAmt < 50 || offerAmt > 100000) {
+      return 'Offer amount must be between 50 and 100,000.';
+    }
+    if (!Number.isFinite(wantAmt) || wantAmt < 50 || wantAmt > 100000) {
+      return 'Requested amount must be between 50 and 100,000.';
+    }
+    const myOpenOffers = Array.from(room.tradeOffers.values()).filter(
+      (o) => o.sellerEmpireId === emp.id
+    ).length;
+    if (myOpenOffers >= 3) {
+      return 'Maximum 3 active market listings per Citadel.';
+    }
+    if (emp.resources[payload.offerResource] < offerAmt) {
+      return `Insufficient ${payload.offerResource} to escrow listing.`;
+    }
+
+    emp.resources[payload.offerResource] -= offerAmt;
+    const offer: TradeOffer = {
+      id: uid('trd'),
+      sellerEmpireId: emp.id,
+      sellerName: emp.name,
+      sellerX: emp.x,
+      sellerY: emp.y,
+      offerResource: payload.offerResource,
+      offerAmount: offerAmt,
+      wantResource: payload.wantResource,
+      wantAmount: wantAmt,
+      createdAt: Date.now(),
+    };
+    room.tradeOffers.set(offer.id, offer);
+    return null;
+  }
+
+  public acceptTradeOffer(room: RoomState, buyer: Empire, offerId: string): string | null {
+    const offer = room.tradeOffers.get(offerId);
+    if (!offer) return 'Trade listing is no longer available.';
+    if (offer.sellerEmpireId === buyer.id) return 'Cannot accept your own listing.';
+    if (buyer.resources[offer.wantResource] < offer.wantAmount) {
+      return `Need ${offer.wantAmount} ${offer.wantResource} to fulfill this trade.`;
+    }
+
+    const seller = room.empires.get(offer.sellerEmpireId);
+    buyer.resources[offer.wantResource] -= offer.wantAmount;
+    if (seller) {
+      seller.resources[offer.wantResource] += offer.wantAmount;
+    }
+
+    room.tradeOffers.delete(offer.id);
+
+    // Spawn an animated 3D Trade Caravan carrying the goods back to the buyer
+    const now = Date.now();
+    const cargo = emptyResources();
+    cargo[offer.offerResource] = offer.offerAmount;
+    const distance = Math.max(2, dist(offer.sellerX, offer.sellerY, buyer.x, buyer.y));
+    const travelMs = Math.max(3000, Math.min(9000, Math.round(distance * 30)));
+    const caravan: March = {
+      id: uid('car'),
+      empireId: buyer.id,
+      empireName: `${buyer.name} Caravan`,
+      bannerColor: '#10B981',
+      allianceId: buyer.allianceId,
+      originX: offer.sellerX,
+      originY: offer.sellerY,
+      targetX: buyer.x,
+      targetY: buyer.y,
+      departedAt: now,
+      arrivesAt: now + travelMs,
+      returning: true,
+      missionType: 'TRADE_CARAVAN',
+      heroId: null,
+      dragonAttached: false,
+      dragonAspect: buyer.dragon.aspect,
+      troops: emptyTroops(),
+      cargo,
+      rallyId: null,
+    };
+    room.marches.set(caravan.id, caravan);
+
+    if (!buyer.isAI) {
+      this.listener.onEmpireEvent(room.roomId, buyer.id, {
+        kind: 'info',
+        title: 'Trade Caravan Dispatched',
+        detail: `Your caravan is bringing ${offer.offerAmount} ${offer.offerResource} from ${offer.sellerName}.`,
+      });
+    }
+    return null;
+  }
+
+  public cancelTradeOffer(room: RoomState, emp: Empire, offerId: string): string | null {
+    const offer = room.tradeOffers.get(offerId);
+    if (!offer || offer.sellerEmpireId !== emp.id) return 'Listing not found.';
+    emp.resources[offer.offerResource] += offer.offerAmount;
+    room.tradeOffers.delete(offer.id);
+    return null;
+  }
+
+  public healWoundedTroops(room: RoomState, emp: Empire, troopType: TroopType | 'all'): string | null {
+    const targets: TroopType[] = troopType === 'all' ? TROOP_KEYS : [troopType];
+    const discount = Math.max(0.25, 0.45 - emp.buildings.hospital.level * 0.01);
+    const totalCost = emptyResources();
+    let totalToHeal = 0;
+
+    for (const t of targets) {
+      const count = emp.woundedTroops[t] || 0;
+      if (count <= 0) continue;
+      totalToHeal += count;
+      const cfg = TROOP_CONFIGS[t];
+      totalCost.food += Math.round(cfg.cost.food * count * discount);
+      totalCost.timber += Math.round(cfg.cost.timber * count * discount);
+      totalCost.iron += Math.round(cfg.cost.iron * count * discount);
+      totalCost.gold += Math.round(cfg.cost.gold * count * discount);
+    }
+
+    if (totalToHeal <= 0) return 'No wounded troops in your Citadel Hospital.';
+    if (!hasEnoughResources(emp.resources, totalCost)) {
+      return 'Insufficient resources to heal wounded troops.';
+    }
+
+    deductResources(emp.resources, totalCost);
+    for (const t of targets) {
+      emp.troops[t] += emp.woundedTroops[t];
+      emp.woundedTroops[t] = 0;
+    }
+    this.recalculateEmpireStats(room, emp);
+    return null;
+  }
+
+  public buildWallTraps(
+    room: RoomState,
+    emp: Empire,
+    trapType: keyof WallTrapBag,
+    rawCount: number
+  ): string | null {
+    const cfg = TRAP_CONFIGS[trapType];
+    if (!cfg) return 'Unknown defense trap.';
+    const count = Math.floor(Number(rawCount));
+    if (!Number.isFinite(count) || count < 1 || count > 100) {
+      return 'Construct between 1 and 100 traps at a time.';
+    }
+    const cap = 40 + emp.buildings.watchtower.level * 25;
+    const currentTotal = emp.wallTraps.caltrops + emp.wallTraps.fireOil + emp.wallTraps.ballistae;
+    if (currentTotal + count > cap) {
+      return `Wall trap capacity (${cap}) reached. Upgrade Watchtower for more slots.`;
+    }
+    const cost: ResourceBag = {
+      food: cfg.cost.food * count,
+      timber: cfg.cost.timber * count,
+      iron: cfg.cost.iron * count,
+      gold: cfg.cost.gold * count,
+    };
+    if (!hasEnoughResources(emp.resources, cost)) {
+      return `Insufficient resources for ${count} ${cfg.name}.`;
+    }
+    deductResources(emp.resources, cost);
+    emp.wallTraps[trapType] += count;
+    this.recalculateEmpireStats(room, emp);
+    return null;
+  }
+
+  public craftGear(room: RoomState, emp: Empire, slot: 'weapon' | 'armor' | 'relic'): string | null {
+    const currentLevel =
+      slot === 'weapon'
+        ? emp.forgedGear.weaponLevel
+        : slot === 'armor'
+          ? emp.forgedGear.armorLevel
+          : emp.forgedGear.relicLevel;
+    if (currentLevel >= 10) return 'This Imperial Gear slot is at Masterwork Lv.10.';
+
+    const cost = getGearCraftCost(currentLevel);
+    if (emp.resources.gold < cost.gold || emp.resources.iron < cost.iron) {
+      return `Need ${cost.iron} Iron and ${cost.gold} Gold to forge.`;
+    }
+    if (emp.relicShards < cost.relicShards) {
+      return `Need ${cost.relicShards} Relic Shards (hunt World Boss Dragons on the map).`;
+    }
+
+    emp.resources.gold -= cost.gold;
+    emp.resources.iron -= cost.iron;
+    emp.relicShards -= cost.relicShards;
+
+    if (slot === 'weapon') emp.forgedGear.weaponLevel += 1;
+    else if (slot === 'armor') emp.forgedGear.armorLevel += 1;
+    else emp.forgedGear.relicLevel += 1;
+
+    this.recalculateEmpireStats(room, emp);
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'victory',
+        title: 'Forge Upgrade Complete',
+        detail: `Imperial ${slot.toUpperCase()} forged to Tier ${currentLevel + 1}!`,
+      });
+    }
+    return null;
+  }
+
+  public issueEmperorDecree(
+    room: RoomState,
+    emp: Empire,
+    decreeType: 'harvest_festival' | 'imperial_tax' | 'forced_march'
+  ): string | null {
+    const throne = this.getTile(room, THRONE_COORD, THRONE_COORD);
+    const holdsThrone =
+      throne?.ownerEmpireId === emp.id ||
+      (emp.allianceId && throne?.ownerAllianceId === emp.allianceId) ||
+      Boolean(emp.isAdminEmpire);
+
+    if (!holdsThrone) {
+      return 'Only the Sovereign holding the Imperial Throne (or Admin) may issue Realm Decrees.';
+    }
+
+    const now = Date.now();
+    const specs = {
+      harvest_festival: {
+        title: 'Imperial Harvest Festival',
+        description: '+25% Food, Timber, Iron & Gold production realm-wide for 10 minutes.',
+      },
+      imperial_tax: {
+        title: 'Imperial Crown Levy',
+        description: '+35% Gold Minting rate across the realm for 10 minutes.',
+      },
+      forced_march: {
+        title: 'Royal Forced March',
+        description: '+25% Legion March Speed across the 1 km × 1 km realm for 10 minutes.',
+      },
+    };
+    const chosen = specs[decreeType];
+    if (!chosen) return 'Invalid decree type.';
+
+    room.activeDecree = {
+      id: uid('dec'),
+      type: decreeType,
+      title: chosen.title,
+      description: chosen.description,
+      issuedBy: emp.name,
+      expiresAt: now + 600000,
+    };
+
+    for (const e of room.empires.values()) {
+      this.recalculateEmpireStats(room, e);
+    }
+
+    room.chat.push({
+      id: uid('msg'),
+      timestamp: now,
+      channel: 'realm',
+      allianceId: null,
+      senderId: 'system',
+      senderName: 'Imperial Herald',
+      senderTag: 'DECREE',
+      text: `${emp.name} proclaimed "${chosen.title}": ${chosen.description}`,
+    });
+    if (room.chat.length > 80) room.chat.shift();
+    return null;
+  }
+
+  public placeBounty(
+    room: RoomState,
+    emp: Empire,
+    targetEmpireId: string,
+    rawGold: number
+  ): string | null {
+    const target = room.empires.get(targetEmpireId);
+    if (!target) return 'Target Citadel not found.';
+    if (target.id === emp.id) return 'Cannot place a bounty on yourself.';
+    const rewardGold = Math.floor(Number(rawGold));
+    if (!Number.isFinite(rewardGold) || rewardGold < 200 || rewardGold > 50000) {
+      return 'Bounty reward must be between 200 and 50,000 Gold.';
+    }
+    if (emp.resources.gold < rewardGold) {
+      return `Insufficient Gold to fund a ${rewardGold}G bounty.`;
+    }
+    emp.resources.gold -= rewardGold;
+    const bounty: BountyContract = {
+      id: uid('bnt'),
+      targetEmpireId: target.id,
+      targetName: target.name,
+      placedByEmpireId: emp.id,
+      placedByName: emp.name,
+      rewardGold,
+      createdAt: Date.now(),
+    };
+    room.bounties.set(bounty.id, bounty);
+    return null;
+  }
+
+  // ==========================================================================
+  // Core Player & AI Mutations
   // ==========================================================================
 
   public upgradeBuilding(room: RoomState, emp: Empire, buildingId: BuildingId): string | null {
@@ -802,15 +1627,25 @@ export class GameEngine {
     return null;
   }
 
-  public instantFinishBuilding(room: RoomState, emp: Empire, buildingId: BuildingId): string | null {
+  public instantFinishBuilding(
+    room: RoomState,
+    emp: Empire,
+    buildingId: BuildingId,
+    useSpeedup?: boolean
+  ): string | null {
     const b = emp.buildings[buildingId];
     if (!b || !b.upgradingUntil) return 'No active upgrade on that structure.';
-    const remainingSec = Math.max(1, Math.ceil((b.upgradingUntil - Date.now()) / 1000));
-    const goldCost = Math.max(20, remainingSec * 8);
-    if (emp.resources.gold < goldCost) {
-      return `Need ${goldCost} Gold to hasten construction.`;
+    if (useSpeedup) {
+      if (emp.inventory.speedups < 1) return 'No Speedup tokens in inventory.';
+      emp.inventory.speedups -= 1;
+    } else {
+      const remainingSec = Math.max(1, Math.ceil((b.upgradingUntil - Date.now()) / 1000));
+      const goldCost = Math.max(20, remainingSec * 8);
+      if (emp.resources.gold < goldCost) {
+        return `Need ${goldCost} Gold to hasten construction.`;
+      }
+      emp.resources.gold -= goldCost;
     }
-    emp.resources.gold -= goldCost;
     b.upgradingUntil = null;
     b.level += 1;
     if (buildingId === 'keep') {
@@ -1023,6 +1858,7 @@ export class GameEngine {
     emp.crystals += quest.crystals;
     emp.medals += quest.medals;
     emp.resources.gold += quest.gold;
+    emp.diamonds += quest.diamonds;
     this.recalculateEmpireStats(room, emp);
 
     if (!emp.isAI) {
@@ -1045,13 +1881,41 @@ export class GameEngine {
       heroId: HeroId | null;
       attachDragon: boolean;
       troops: TroopBag;
+      bossId?: string;
     }
   ): string | null {
-    const tx = Math.floor(Number(payload.targetX));
-    const ty = Math.floor(Number(payload.targetY));
-    const tile = this.getTile(room, tx, ty);
+    const now = Date.now();
+    let tx = Math.floor(Number(payload.targetX));
+    let ty = Math.floor(Number(payload.targetY));
+
+    if (payload.missionType === 'BOSS_STRIKE') {
+      const boss = payload.bossId ? room.worldBosses.get(payload.bossId) : null;
+      if (!boss) return 'World Boss Dragon has already fallen or departed.';
+      tx = boss.x;
+      ty = boss.y;
+    }
+
+    const tile = this.getTileOrPlains(room, tx, ty);
     if (!tile) return 'Invalid target coordinates.';
     if (tx === emp.x && ty === emp.y) return 'Cannot march onto your own Citadel.';
+
+    // Peace Shield Guard for Attacks on Citadels
+    if (payload.missionType === 'ATTACK' && tile.type === 'CITADEL' && tile.ownerEmpireId) {
+      const targetEmp = room.empires.get(tile.ownerEmpireId);
+      if (targetEmp && targetEmp.shieldUntil > now) {
+        return `${targetEmp.name} is protected by an active Imperial Peace Shield.`;
+      }
+      if (emp.shieldUntil > now) {
+        emp.shieldUntil = 0;
+        if (!emp.isAI) {
+          this.listener.onEmpireEvent(room.roomId, emp.id, {
+            kind: 'warning',
+            title: 'Peace Shield Dropped',
+            detail: 'Launching a siege against a rival Citadel deactivated your Peace Shield.',
+          });
+        }
+      }
+    }
 
     const activeMarchCount = Array.from(room.marches.values()).filter(
       (m) => m.empireId === emp.id
@@ -1117,11 +1981,14 @@ export class GameEngine {
       heroId === 'blackPrince' ? 1.25 : heroId === 'cael' ? 1.2 : 1.0;
     const shoutSpeedBonus =
       emp.dragon.activeShout?.type === 'sky_terror' ? 1.25 : 1.0;
+    const decreeSpeedBonus =
+      room.activeDecree?.type === 'forced_march' && room.activeDecree.expiresAt > now ? 1.25 : 1.0;
     const techSpeedBonus = 1 + (emp.research.logistics ?? 0) * 0.1;
-    const tilesPerSec = 1.65 * minSpeed * heroSpeedBonus * shoutSpeedBonus * techSpeedBonus;
-    const travelMs = Math.max(2500, Math.round((distance / tilesPerSec) * 1000));
 
-    const now = Date.now();
+    // 1000x1000 map travel pace (~16-24 meters per second scaled cleanly so cross-map marches feel brisk)
+    const tilesPerSec = 18 * minSpeed * heroSpeedBonus * shoutSpeedBonus * decreeSpeedBonus * techSpeedBonus;
+    const travelMs = Math.max(2500, Math.min(28000, Math.round((distance / tilesPerSec) * 1000)));
+
     const march: March = {
       id: marchId,
       empireId: emp.id,
@@ -1142,6 +2009,7 @@ export class GameEngine {
       troops: cleanTroops,
       cargo: emptyResources(),
       rallyId: null,
+      bossId: payload.bossId ?? null,
     };
 
     room.marches.set(march.id, march);
@@ -1188,8 +2056,18 @@ export class GameEngine {
 
     const tx = Math.floor(Number(payload.targetX));
     const ty = Math.floor(Number(payload.targetY));
-    const tile = this.getTile(room, tx, ty);
+    const tile = this.getTileOrPlains(room, tx, ty);
     if (!tile) return 'Invalid target tile.';
+
+    if (tile.type === 'CITADEL' && tile.ownerEmpireId) {
+      const targetEmp = room.empires.get(tile.ownerEmpireId);
+      if (targetEmp && targetEmp.shieldUntil > Date.now()) {
+        return `${targetEmp.name} is guarded by an active Peace Shield.`;
+      }
+      if (emp.shieldUntil > Date.now()) {
+        emp.shieldUntil = 0;
+      }
+    }
 
     const cleanTroops = emptyTroops();
     for (const k of TROOP_KEYS) {
@@ -1257,10 +2135,10 @@ export class GameEngine {
       const ally = room.empires.get(memberId);
       if (!ally || !ally.isAI) continue;
       const commit: TroopBag = {
-        infantry: Math.floor(ally.troops.infantry * 0.45),
-        cavalry: Math.floor(ally.troops.cavalry * 0.45),
-        archers: Math.floor(ally.troops.archers * 0.45),
-        siege: Math.floor(ally.troops.siege * 0.45),
+        infantry: Math.floor(ally.troops.infantry * 0.35),
+        cavalry: Math.floor(ally.troops.cavalry * 0.35),
+        archers: Math.floor(ally.troops.archers * 0.35),
+        siege: Math.floor(ally.troops.siege * 0.35),
       };
       if (totalTroops(commit) >= 15) {
         for (const k of TROOP_KEYS) ally.troops[k] -= commit[k];
@@ -1272,6 +2150,7 @@ export class GameEngine {
           troops: commit,
         });
       }
+      if (rally.participants.length >= 4) break;
     }
 
     return null;
@@ -1334,7 +2213,8 @@ export class GameEngine {
     side.skillCooldownUntil = now + cfg.skillCooldownSeconds * 1000;
     side.skillActiveUntil = now + 5500;
 
-    const dragonMult = 1 + (side.dragonLevel > 0 ? side.dragonLevel * 0.12 : 0);
+    const relicBoost = 1 + (emp.forgedGear.relicLevel * 0.06);
+    const dragonMult = (1 + (side.dragonLevel > 0 ? side.dragonLevel * 0.12 : 0)) * relicBoost;
     const rankScale = 1 + (side.heroLevel - 1) * 0.14;
 
     if (heroId === 'aldric' || heroId === 'lionheart' || heroId === 'rozen') {
@@ -1359,7 +2239,7 @@ export class GameEngine {
         text: `${cfg.name} unleashed ${cfg.skillName} for ${burst} searing damage!`,
       });
     } else {
-      const strike = Math.round(540 * rankScale);
+      const strike = Math.round(540 * rankScale * relicBoost);
       enemy.hp = Math.max(0, enemy.hp - strike);
       battle.logs.push({
         timestamp: now,
@@ -1489,20 +2369,52 @@ export class GameEngine {
         this.tickBattles(room, now);
       }
 
-      if (now - room.lastAiTickAt >= 5000) {
+      if (now - room.lastAiTickAt >= 4500) {
         room.lastAiTickAt = now;
         this.tickAiWarlords(room, now);
         this.tickAdminCitadels(room, now);
+      }
+
+      if (now - room.lastWorldTickAt >= 12000) {
+        room.lastWorldTickAt = now;
+        this.tickWorldBossesAndWeather(room, now);
       }
 
       this.listener.onBroadcastSnapshot(room.roomId, this.getSnapshot(room));
     }
   }
 
+  private tickWorldBossesAndWeather(room: RoomState, now: number): void {
+    // Gently roam World Boss Dragons
+    for (const boss of room.worldBosses.values()) {
+      boss.x = Math.max(90, Math.min(MAP_SIZE - 90, boss.x + Math.round((Math.random() - 0.5) * 14)));
+      boss.y = Math.max(90, Math.min(MAP_SIZE - 90, boss.y + Math.round((Math.random() - 0.5) * 14)));
+    }
+
+    // Rotate expired weather zones
+    room.weatherZones = room.weatherZones.filter((w) => w.expiresAt > now);
+    while (room.weatherZones.length < 3) {
+      const isFrost = Math.random() < 0.5;
+      room.weatherZones.push({
+        id: uid('wx'),
+        kind: isFrost ? 'frost_blizzard' : 'ashfire_storm',
+        label: isFrost ? 'Glacial Frost Blizzard' : 'Volcanic Ashfire Storm',
+        x: 150 + Math.floor(Math.random() * 700),
+        y: 150 + Math.floor(Math.random() * 700),
+        radius: 90 + Math.floor(Math.random() * 35),
+        expiresAt: now + 220000,
+      });
+    }
+  }
+
   private tickEconomyAndTimers(room: RoomState, now: number, dtSec: number): void {
     for (const emp of room.empires.values()) {
       for (const r of RESOURCE_KEYS) {
-        emp.resources[r] = Math.min(999999, emp.resources[r] + emp.productionRates[r] * dtSec);
+        emp.resources[r] = Math.min(9999999, emp.resources[r] + emp.productionRates[r] * dtSec);
+      }
+
+      if (emp.shieldUntil > 0 && now >= emp.shieldUntil) {
+        emp.shieldUntil = 0;
       }
 
       if (emp.dragon.activeShout && now >= emp.dragon.activeShout.expiresAt) {
@@ -1574,7 +2486,7 @@ export class GameEngine {
       }
 
       const distance = Math.max(1, dist(leader.x, leader.y, rally.targetX, rally.targetY));
-      const travelMs = Math.max(3000, Math.round((distance / 1.65) * 1000));
+      const travelMs = Math.max(3000, Math.min(25000, Math.round((distance / 18) * 1000)));
 
       const marchId = uid('m');
       if (leadHero && leader.heroes[leadHero]) leader.heroes[leadHero].assignedMarchId = marchId;
@@ -1625,8 +2537,8 @@ export class GameEngine {
           if (!emp.isAI && hasCargo) {
             this.listener.onEmpireEvent(room.roomId, emp.id, {
               kind: 'info',
-              title: 'Legion Returned',
-              detail: `Brought back ${Math.round(march.cargo.food)}F · ${Math.round(march.cargo.timber)}T · ${Math.round(march.cargo.iron)}I · ${Math.round(march.cargo.gold)}G.`,
+              title: march.missionType === 'TRADE_CARAVAN' ? 'Trade Caravan Arrived' : 'Legion Returned',
+              detail: `Delivered ${Math.round(march.cargo.food)}F · ${Math.round(march.cargo.timber)}T · ${Math.round(march.cargo.iron)}I · ${Math.round(march.cargo.gold)}G.`,
             });
           }
         }
@@ -1634,8 +2546,18 @@ export class GameEngine {
         continue;
       }
 
-      const tile = this.getTile(room, march.targetX, march.targetY);
-      if (!tile || !emp) {
+      if (!emp) {
+        room.marches.delete(march.id);
+        continue;
+      }
+
+      if (march.missionType === 'BOSS_STRIKE') {
+        this.resolveBossStrikeArrival(room, emp, march, now);
+        continue;
+      }
+
+      const tile = this.getTileOrPlains(room, march.targetX, march.targetY);
+      if (!tile) {
         this.reverseMarch(march, emp, now);
         continue;
       }
@@ -1668,6 +2590,94 @@ export class GameEngine {
     march.departedAt = now;
     march.arrivesAt = now + dur;
     march.returning = true;
+  }
+
+  private resolveBossStrikeArrival(room: RoomState, emp: Empire, march: March, now: number): void {
+    const boss = march.bossId ? room.worldBosses.get(march.bossId) : null;
+    if (!boss) {
+      this.reverseMarch(march, emp, now);
+      return;
+    }
+
+    let power = 0;
+    for (const k of TROOP_KEYS) {
+      power += march.troops[k] * TROOP_CONFIGS[k].attack;
+    }
+    const weaponBoost = 1 + emp.forgedGear.weaponLevel * 0.05;
+    const dragonBoost = march.dragonAttached ? 1 + emp.dragon.level * 0.14 : 1;
+    const dmg = Math.max(150, Math.round(power * 0.65 * weaponBoost * dragonBoost));
+
+    boss.hp = Math.max(0, boss.hp - dmg);
+    emp.bossDamageTotal += dmg;
+    emp.honorPoints += Math.max(5, Math.round(dmg / 80));
+
+    // Boss counter-wounds ~12% of legion into hospital
+    for (const k of TROOP_KEYS) {
+      const wounded = Math.floor(march.troops[k] * 0.12);
+      march.troops[k] -= wounded;
+      emp.woundedTroops[k] += wounded;
+    }
+
+    march.cargo.gold += Math.min(800, 140 + Math.round(dmg / 12));
+
+    if (boss.hp <= 0) {
+      emp.diamonds += boss.rewardDiamonds;
+      emp.relicShards += boss.rewardRelicShards;
+      emp.medals += 20;
+      emp.crystals += 25;
+
+      room.chat.push({
+        id: uid('msg'),
+        timestamp: now,
+        channel: 'realm',
+        allianceId: null,
+        senderId: 'system',
+        senderName: 'Imperial Herald',
+        senderTag: 'BOSS SLAIN',
+        text: `${emp.name} slew ${boss.name} and claimed +${boss.rewardDiamonds} Diamonds & +${boss.rewardRelicShards} Relic Shards!`,
+      });
+      if (room.chat.length > 80) room.chat.shift();
+
+      if (!emp.isAI) {
+        this.listener.onEmpireEvent(room.roomId, emp.id, {
+          kind: 'victory',
+          title: `Slain: ${boss.name}!`,
+          detail: `Looted +${boss.rewardDiamonds} Diamonds, +${boss.rewardRelicShards} Relic Shards, and +25 Crystals!`,
+        });
+      }
+
+      // Respawn a fresh World Boss elsewhere on the 1km x 1km map
+      room.worldBosses.delete(boss.id);
+      const isIce = Math.random() < 0.5;
+      const lvl = Math.min(15, boss.level + 1);
+      const maxHp = 4800 + lvl * 1300;
+      const replacement: WorldBoss = {
+        id: uid('boss'),
+        name: isIce ? 'Frostcrown Wyrmking' : 'Pyreheart Colossus',
+        aspect: isIce ? 'ice' : 'fire',
+        x: 120 + Math.floor(Math.random() * 760),
+        y: 120 + Math.floor(Math.random() * 760),
+        hp: maxHp,
+        maxHp,
+        level: lvl,
+        rewardDiamonds: 45 + lvl * 4,
+        rewardRelicShards: 4 + Math.floor(lvl / 2),
+        spawnedAt: now,
+      };
+      room.worldBosses.set(replacement.id, replacement);
+    } else {
+      emp.relicShards += 1;
+      if (!emp.isAI) {
+        this.listener.onEmpireEvent(room.roomId, emp.id, {
+          kind: 'battle',
+          title: `Struck ${boss.name}`,
+          detail: `Dealt ${dmg.toLocaleString()} dmg (${boss.hp.toLocaleString()} HP left). Found +1 Relic Shard!`,
+        });
+      }
+    }
+
+    this.recalculateEmpireStats(room, emp);
+    this.reverseMarch(march, emp, now);
   }
 
   private resolveScoutArrival(
@@ -1729,7 +2739,7 @@ export class GameEngine {
       if (tile.type === 'GOLD_NODE') march.cargo.gold += harvest;
 
       if (tile.resourceRemaining <= 0) {
-        tile.resourceRemaining = 700 + tile.level * 500;
+        tile.resourceRemaining = 1200 + tile.level * 800;
       }
     }
     this.reverseMarch(march, emp, now);
@@ -1752,7 +2762,7 @@ export class GameEngine {
         this.recalculateEmpireStats(room, targetEmp);
         march.troops = emptyTroops();
       }
-    } else if (sameAlliance && (tile.type === 'SANCTUARY' || tile.type === 'IMPERIAL_THRONE')) {
+    } else if (sameAlliance && (tile.type === 'SANCTUARY' || tile.type === 'IMPERIAL_THRONE' || tile.type === 'TRADE_OUTPOST')) {
       for (const k of TROOP_KEYS) tile.garrison[k] += march.troops[k];
       march.troops = emptyTroops();
     }
@@ -1783,6 +2793,18 @@ export class GameEngine {
     }
 
     const defenderEmp = tile.ownerEmpireId ? room.empires.get(tile.ownerEmpireId) : null;
+    if (defenderEmp && defenderEmp.shieldUntil > now) {
+      if (!attackerEmp.isAI) {
+        this.listener.onEmpireEvent(room.roomId, attackerEmp.id, {
+          kind: 'warning',
+          title: 'Peace Shield Blocked Siege',
+          detail: `${defenderEmp.name} raised a Peace Shield before your legion arrived.`,
+        });
+      }
+      this.reverseMarch(march, attackerEmp, now);
+      return;
+    }
+
     const defenderTroops = defenderEmp
       ? { ...defenderEmp.troops }
       : { ...tile.garrison };
@@ -1828,11 +2850,31 @@ export class GameEngine {
     }
     const defHeroCfg = defHeroId ? HERO_CONFIGS[defHeroId] : HERO_CONFIGS.aldric;
 
-    const atkHp = this.computeLegionMaxHp(march.troops);
+    const atkArmorGear = attackerEmp.forgedGear.armorLevel * 0.04;
+    let atkHp = this.computeLegionMaxHp(march.troops, atkArmorGear);
+
+    // Preemptive Wall Trap Damage against attacking siege
+    let trapDamageMsg = '';
+    if (defenderEmp) {
+      const trapVolley =
+        defenderEmp.wallTraps.caltrops * 8 +
+        defenderEmp.wallTraps.fireOil * 14 +
+        defenderEmp.wallTraps.ballistae * 22;
+      if (trapVolley > 0) {
+        const applied = Math.min(Math.round(atkHp * 0.28), trapVolley);
+        atkHp = Math.max(80, atkHp - applied);
+        defenderEmp.wallTraps.caltrops = Math.floor(defenderEmp.wallTraps.caltrops * 0.85);
+        defenderEmp.wallTraps.fireOil = Math.floor(defenderEmp.wallTraps.fireOil * 0.85);
+        defenderEmp.wallTraps.ballistae = Math.floor(defenderEmp.wallTraps.ballistae * 0.85);
+        trapDamageMsg = ` Rampart Traps inflicted ${applied} preemptive damage!`;
+      }
+    }
+
     const wallBonus = defenderEmp ? Math.min(0.45, defenderEmp.wallHp / 10000) : 0.15;
+    const defArmorGear = defenderEmp ? defenderEmp.forgedGear.armorLevel * 0.04 : 0;
     const defShoutBonus =
       defenderEmp?.dragon.activeShout?.type === 'glacial_bastion' ? 0.3 : 0;
-    const defHp = this.computeLegionMaxHp(defenderTroops, wallBonus + defShoutBonus);
+    const defHp = this.computeLegionMaxHp(defenderTroops, wallBonus + defShoutBonus + defArmorGear);
 
     const battle: ActiveBattle = {
       id: uid('bat'),
@@ -1856,7 +2898,7 @@ export class GameEngine {
         initialTroops: { ...march.troops },
         currentTroops: { ...march.troops },
         hp: atkHp,
-        maxHp: atkHp,
+        maxHp: Math.max(atkHp, this.computeLegionMaxHp(march.troops, atkArmorGear)),
       },
       defender: {
         empireId: defenderEmp ? defenderEmp.id : 'neutral_guard',
@@ -1879,7 +2921,7 @@ export class GameEngine {
         {
           timestamp: now,
           kind: 'clash',
-          text: `${march.empireName} engaged ${defenderEmp ? defenderEmp.name : tile.label} at (${tile.x}, ${tile.y})!`,
+          text: `${march.empireName} engaged ${defenderEmp ? defenderEmp.name : tile.label} at (${tile.x}, ${tile.y})!${trapDamageMsg}`,
         },
       ],
       resolved: false,
@@ -1949,6 +2991,7 @@ export class GameEngine {
 
     const heroBonus = 1 + side.heroLevel * 0.06;
     const dragonBonus = 1 + side.dragonLevel * 0.08;
+    const gearBonus = emp ? 1 + emp.forgedGear.weaponLevel * 0.04 : 1.0;
     const classBonus = emp?.empireClass === 'raider' ? 1.2 : 1.0;
     const shoutBonus = emp?.dragon.activeShout?.type === 'wyrmfire_fury' ? 1.25 : 1.0;
 
@@ -1957,7 +3000,10 @@ export class GameEngine {
       skillActiveMult *= 0.55;
     }
 
-    return Math.max(35, Math.round(raw * heroBonus * dragonBonus * classBonus * shoutBonus * skillActiveMult));
+    return Math.max(
+      35,
+      Math.round(raw * heroBonus * dragonBonus * gearBonus * classBonus * shoutBonus * skillActiveMult)
+    );
   }
 
   private tickBattles(room: RoomState, now: number): void {
@@ -2033,11 +3079,26 @@ export class GameEngine {
       defLosses[k] = Math.max(0, battle.defender.initialTroops[k] - battle.defender.currentTroops[k]);
     }
 
+    // Recover wounded troops into Hospital (25% for attacker, 35% + hospital lvl for defender)
+    if (atkEmp) {
+      const atkHospitalRate = Math.min(0.4, 0.2 + atkEmp.buildings.hospital.level * 0.015);
+      for (const k of TROOP_KEYS) {
+        atkEmp.woundedTroops[k] += Math.floor(atkLosses[k] * atkHospitalRate);
+      }
+    }
+    if (defEmp) {
+      const defHospitalRate = Math.min(0.6, 0.35 + defEmp.buildings.hospital.level * 0.02);
+      for (const k of TROOP_KEYS) {
+        defEmp.woundedTroops[k] += Math.floor(defLosses[k] * defHospitalRate);
+      }
+    }
+
     const loot = emptyResources();
     let territoryCaptured = false;
 
     if (attackerWon && atkEmp) {
       atkEmp.kills += totalTroops(defLosses);
+      atkEmp.honorPoints += Math.max(10, Math.round(totalTroops(defLosses) * 0.3));
       atkEmp.crystals += 8;
       atkEmp.medals += 5;
       for (const k of TROOP_KEYS) atkEmp.troops[k] += battle.attacker.currentTroops[k];
@@ -2051,12 +3112,27 @@ export class GameEngine {
         }
         addResources(atkEmp.resources, loot);
         defEmp.wallHp = Math.max(200, Math.round(defEmp.wallHp * 0.65));
-      } else if (tile && (tile.type === 'SANCTUARY' || tile.type === 'IMPERIAL_THRONE')) {
+
+        // Claim active Bounty Contracts on the defeated defender
+        for (const bounty of Array.from(room.bounties.values())) {
+          if (bounty.targetEmpireId === defEmp.id) {
+            atkEmp.resources.gold += bounty.rewardGold;
+            loot.gold += bounty.rewardGold;
+            room.bounties.delete(bounty.id);
+          }
+        }
+      } else if (
+        tile &&
+        (tile.type === 'SANCTUARY' || tile.type === 'IMPERIAL_THRONE' || tile.type === 'TRADE_OUTPOST')
+      ) {
         tile.ownerEmpireId = atkEmp.id;
         tile.ownerAllianceId = atkEmp.allianceId;
         tile.garrison = { infantry: 40, cavalry: 25, archers: 35, siege: 0 };
         territoryCaptured = true;
         atkEmp.scrolls += 1;
+        if (tile.type === 'IMPERIAL_THRONE') {
+          atkEmp.diamonds += 50;
+        }
         this.recalculateTerritoryCounts(room);
 
         room.chat.push({
@@ -2072,6 +3148,7 @@ export class GameEngine {
       }
     } else if (defEmp) {
       defEmp.kills += totalTroops(atkLosses);
+      defEmp.honorPoints += Math.max(8, Math.round(totalTroops(atkLosses) * 0.25));
       for (const k of TROOP_KEYS) defEmp.troops[k] += battle.defender.currentTroops[k];
     } else if (tile) {
       for (const k of TROOP_KEYS) tile.garrison[k] += battle.defender.currentTroops[k];
@@ -2135,10 +3212,13 @@ export class GameEngine {
     for (const al of room.alliances.values()) {
       al.territoryCount = 0;
     }
-    for (const tile of room.tiles) {
+    for (const tile of room.tiles.values()) {
       if (
         tile.ownerAllianceId &&
-        (tile.type === 'SANCTUARY' || tile.type === 'IMPERIAL_THRONE' || tile.type === 'CITADEL')
+        (tile.type === 'SANCTUARY' ||
+          tile.type === 'IMPERIAL_THRONE' ||
+          tile.type === 'TRADE_OUTPOST' ||
+          tile.type === 'CITADEL')
       ) {
         const al = room.alliances.get(tile.ownerAllianceId);
         if (al) al.territoryCount += 1;
@@ -2150,52 +3230,66 @@ export class GameEngine {
     const aiEmpires = Array.from(room.empires.values()).filter((e) => e.isAI);
     if (aiEmpires.length === 0) return;
 
-    for (const ai of aiEmpires) {
-      const candidates: BuildingId[] = ['granary', 'lumberyard', 'foundry', 'treasury', 'keep', 'barracks'];
+    // Process 10 AI warlords per cycle smoothly so 28 bots stay active with low CPU overhead
+    const batchSize = Math.min(10, aiEmpires.length);
+    const resourceTiles: MapTile[] = [];
+    const sanctuaries: MapTile[] = [];
+    for (const t of room.tiles.values()) {
+      if (
+        t.type === 'FARM_NODE' ||
+        t.type === 'TIMBER_NODE' ||
+        t.type === 'IRON_NODE' ||
+        t.type === 'GOLD_NODE'
+      ) {
+        resourceTiles.push(t);
+      } else if (t.type === 'SANCTUARY') {
+        sanctuaries.push(t);
+      }
+    }
+
+    for (let i = 0; i < batchSize; i++) {
+      const idx = (room.aiBatchCursor + i) % aiEmpires.length;
+      const ai = aiEmpires[idx];
+
+      // Heal wounded if any
+      if (totalTroops(ai.woundedTroops) > 15) {
+        this.healWoundedTroops(room, ai, 'all');
+      }
+
+      const candidates: BuildingId[] = ['granary', 'lumberyard', 'foundry', 'treasury', 'keep', 'barracks', 'tradeCenter', 'hospital'];
       const pickB = candidates[Math.floor(Math.random() * candidates.length)];
-      if (ai.buildings[pickB].level < 6 && !ai.buildings[pickB].upgradingUntil) {
+      if (ai.buildings[pickB].level < 8 && !ai.buildings[pickB].upgradingUntil) {
         this.upgradeBuilding(room, ai, pickB);
       }
 
-      if (totalTroops(ai.troops) < 550) {
+      if (totalTroops(ai.troops) < 620) {
         const tPick = TROOP_KEYS[Math.floor(Math.random() * TROOP_KEYS.length)];
-        this.trainTroops(room, ai, tPick, 15);
+        this.trainTroops(room, ai, tPick, 18);
       }
 
       const activeMarches = Array.from(room.marches.values()).filter((m) => m.empireId === ai.id).length;
-      if (activeMarches >= 1 || totalTroops(ai.troops) < 80) continue;
+      if (activeMarches >= 1 || totalTroops(ai.troops) < 90) continue;
 
       const roll = Math.random();
-      if (roll < 0.62) {
-        const resourceTiles = room.tiles.filter(
-          (t) =>
-            t.type === 'FARM_NODE' ||
-            t.type === 'TIMBER_NODE' ||
-            t.type === 'IRON_NODE' ||
-            t.type === 'GOLD_NODE'
-        );
-        if (resourceTiles.length > 0) {
-          const target = resourceTiles[Math.floor(Math.random() * resourceTiles.length)];
-          this.dispatchMarch(room, ai, {
-            targetX: target.x,
-            targetY: target.y,
-            missionType: 'GATHER',
-            heroId: null,
-            attachDragon: false,
-            troops: {
-              infantry: Math.floor(ai.troops.infantry * 0.35),
-              cavalry: Math.floor(ai.troops.cavalry * 0.35),
-              archers: 0,
-              siege: 0,
-            },
-          });
-        }
+      if (roll < 0.65 && resourceTiles.length > 0) {
+        const target = resourceTiles[Math.floor(Math.random() * resourceTiles.length)];
+        this.dispatchMarch(room, ai, {
+          targetX: target.x,
+          targetY: target.y,
+          missionType: 'GATHER',
+          heroId: null,
+          attachDragon: false,
+          troops: {
+            infantry: Math.floor(ai.troops.infantry * 0.35),
+            cavalry: Math.floor(ai.troops.cavalry * 0.35),
+            archers: 0,
+            siege: 0,
+          },
+        });
       } else if (roll < 0.85 && now - room.createdAt > 25000) {
-        const sanctuaries = room.tiles.filter(
-          (t) => t.type === 'SANCTUARY' && t.ownerAllianceId !== ai.allianceId
-        );
-        if (sanctuaries.length > 0) {
-          const target = sanctuaries[Math.floor(Math.random() * sanctuaries.length)];
+        const contestable = sanctuaries.filter((s) => s.ownerAllianceId !== ai.allianceId);
+        if (contestable.length > 0) {
+          const target = contestable[Math.floor(Math.random() * contestable.length)];
           this.dispatchMarch(room, ai, {
             targetX: target.x,
             targetY: target.y,
@@ -2203,15 +3297,33 @@ export class GameEngine {
             heroId: ai.heroes.aldric.unlocked && !ai.heroes.aldric.assignedMarchId ? 'aldric' : null,
             attachDragon: !ai.dragon.assignedMarchId,
             troops: {
-              infantry: Math.floor(ai.troops.infantry * 0.55),
-              cavalry: Math.floor(ai.troops.cavalry * 0.55),
-              archers: Math.floor(ai.troops.archers * 0.55),
+              infantry: Math.floor(ai.troops.infantry * 0.5),
+              cavalry: Math.floor(ai.troops.cavalry * 0.5),
+              archers: Math.floor(ai.troops.archers * 0.5),
               siege: Math.floor(ai.troops.siege * 0.5),
             },
           });
         }
+      } else if (room.worldBosses.size > 0 && now - room.createdAt > 40000) {
+        const boss = Array.from(room.worldBosses.values())[0];
+        this.dispatchMarch(room, ai, {
+          targetX: boss.x,
+          targetY: boss.y,
+          missionType: 'BOSS_STRIKE',
+          heroId: null,
+          attachDragon: false,
+          bossId: boss.id,
+          troops: {
+            infantry: Math.floor(ai.troops.infantry * 0.3),
+            cavalry: Math.floor(ai.troops.cavalry * 0.3),
+            archers: Math.floor(ai.troops.archers * 0.3),
+            siege: 0,
+          },
+        });
       }
     }
+
+    room.aiBatchCursor = (room.aiBatchCursor + batchSize) % aiEmpires.length;
   }
 
   public toggleAutoPilot(room: RoomState, emp: Empire, enabled: boolean): string | null {
@@ -2236,11 +3348,15 @@ export class GameEngine {
       actionsTaken.push('Set Raider Doctrine');
     }
 
-    // 1. Repair defenses if damaged & trigger Glacial Bastion if besieged
     if (emp.wallHp < emp.maxWallHp) {
       emp.wallHp = Math.min(emp.maxWallHp, emp.wallHp + 200);
       actionsTaken.push('Repaired Citadel Walls');
     }
+    if (totalTroops(emp.woundedTroops) > 10) {
+      this.healWoundedTroops(room, emp, 'all');
+      actionsTaken.push('Healed Wounded at Hospital');
+    }
+
     const underSiege = Array.from(room.battles.values()).some(
       (b) => !b.resolved && b.defender.empireId === emp.id
     );
@@ -2249,20 +3365,10 @@ export class GameEngine {
       actionsTaken.push('Activated Glacial Bastion Defense');
     }
 
-    // 2. Auto-upgrade buildings (Keep, Economy, Defense, Military, Academy)
     const buildOrder: BuildingId[] = [
-      'keep',
-      'granary',
-      'lumberyard',
-      'foundry',
-      'treasury',
-      'watchtower',
-      'academy',
-      'barracks',
-      'stables',
-      'archery',
-      'eyrie',
-      'tavern',
+      'keep', 'granary', 'lumberyard', 'foundry', 'treasury',
+      'tradeCenter', 'hospital', 'watchtower', 'academy', 'barracks',
+      'stables', 'archery', 'eyrie', 'tavern',
     ];
     for (const bId of buildOrder) {
       const b = emp.buildings[bId];
@@ -2275,7 +3381,6 @@ export class GameEngine {
       }
     }
 
-    // 3. Auto-research Academy doctrines
     if (!emp.activeResearch) {
       for (const tId of TECH_KEYS) {
         if ((emp.research[tId] ?? 0) < TECH_CONFIGS[tId].maxLevel) {
@@ -2288,18 +3393,17 @@ export class GameEngine {
       }
     }
 
-    // 4. Auto-train balanced garrison defense
     if (totalTroops(emp.troops) < 1600) {
-      const minTroop = TROOP_KEYS.reduce((best, cur) =>
-        emp.troops[cur] < emp.troops[best] ? cur : best
-      , 'infantry' as TroopType);
+      const minTroop = TROOP_KEYS.reduce(
+        (best, cur) => (emp.troops[cur] < emp.troops[best] ? cur : best),
+        'infantry' as TroopType
+      );
       const err = this.trainTroops(room, emp, minTroop, 25);
       if (!err) {
         actionsTaken.push(`Trained 25 ${TROOP_CONFIGS[minTroop].name}`);
       }
     }
 
-    // 5. Auto-empower War Dragon & Tavern Summon when scrolls available
     if (emp.dragon.level < 10) {
       const err = this.empowerDragon(room, emp);
       if (!err) actionsTaken.push(`Empowered Wyrm to Tier ${emp.dragon.level}`);
@@ -2312,10 +3416,9 @@ export class GameEngine {
       }
     }
 
-    // 6. Auto-dispatch up to 2 gathering marches to nearby Resource Veins
     const activeMarches = Array.from(room.marches.values()).filter((m) => m.empireId === emp.id).length;
     if (activeMarches < 2 && totalTroops(emp.troops) >= 160) {
-      const veins = room.tiles
+      const veins = Array.from(room.tiles.values())
         .filter(
           (t) =>
             t.type === 'FARM_NODE' ||
@@ -2382,6 +3485,9 @@ export class GameEngine {
       kills: emp.kills,
       wallHp: Math.round(emp.wallHp),
       maxWallHp: emp.maxWallHp,
+      diamonds: emp.diamonds,
+      relicShards: emp.relicShards,
+      shieldUntil: emp.shieldUntil,
       scrolls: emp.scrolls,
       crystals: emp.crystals,
       medals: emp.medals,
@@ -2437,6 +3543,9 @@ export class GameEngine {
         }
       }
     }
+    if (typeof mutation.addDiamonds === 'number' && Number.isFinite(mutation.addDiamonds)) {
+      emp.diamonds = Math.max(0, Math.min(10000000, Math.floor(emp.diamonds + mutation.addDiamonds)));
+    }
     if (typeof mutation.addScrolls === 'number' && Number.isFinite(mutation.addScrolls)) {
       emp.scrolls = Math.max(0, Math.floor(emp.scrolls + mutation.addScrolls));
     }
@@ -2445,6 +3554,13 @@ export class GameEngine {
     }
     if (typeof mutation.addMedals === 'number' && Number.isFinite(mutation.addMedals)) {
       emp.medals = Math.max(0, Math.floor(emp.medals + mutation.addMedals));
+    }
+    if (typeof mutation.addRelicShards === 'number' && Number.isFinite(mutation.addRelicShards)) {
+      emp.relicShards = Math.max(0, Math.floor(emp.relicShards + mutation.addRelicShards));
+    }
+    if (typeof mutation.grantShieldHours === 'number' && Number.isFinite(mutation.grantShieldHours)) {
+      const hrs = Math.max(0, Math.min(72, mutation.grantShieldHours));
+      emp.shieldUntil = hrs === 0 ? 0 : Math.max(Date.now(), emp.shieldUntil) + hrs * 3600 * 1000;
     }
     if (mutation.addTroops) {
       for (const t of TROOP_KEYS) {
@@ -2527,6 +3643,8 @@ export class GameEngine {
       empireClass: emp.empireClass,
       keepLevel: emp.buildings.keep.level,
       powerScore: emp.powerScore,
+      diamonds: emp.diamonds,
+      shielded: emp.shieldUntil > Date.now(),
       resources: emp.resources,
       productionRates: emp.productionRates,
       troops: emp.troops,

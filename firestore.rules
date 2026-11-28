@@ -75,18 +75,53 @@ service cloud.firestore {
         && m.siege is int && m.siege >= 0;
     }
 
+    function isValidWallTrapMap(m) {
+      return m is map
+        && m.keys().hasAll(['caltrops', 'fireOil', 'ballistae'])
+        && m.keys().hasOnly(['caltrops', 'fireOil', 'ballistae'])
+        && m.caltrops is int && m.caltrops >= 0
+        && m.fireOil is int && m.fireOil >= 0
+        && m.ballistae is int && m.ballistae >= 0;
+    }
+
+    function isValidInventoryMap(m) {
+      return m is map
+        && m.keys().hasAll(['targetedTeleports', 'randomTeleports', 'shields8h', 'shields24h', 'speedups'])
+        && m.keys().hasOnly(['targetedTeleports', 'randomTeleports', 'shields8h', 'shields24h', 'speedups'])
+        && m.targetedTeleports is int && m.targetedTeleports >= 0
+        && m.randomTeleports is int && m.randomTeleports >= 0
+        && m.shields8h is int && m.shields8h >= 0
+        && m.shields24h is int && m.shields24h >= 0
+        && m.speedups is int && m.speedups >= 0;
+    }
+
+    function isValidForgedGearMap(m) {
+      return m is map
+        && m.keys().hasAll(['weaponLevel', 'armorLevel', 'relicLevel'])
+        && m.keys().hasOnly(['weaponLevel', 'armorLevel', 'relicLevel'])
+        && m.weaponLevel is int && m.weaponLevel >= 0 && m.weaponLevel <= 10
+        && m.armorLevel is int && m.armorLevel >= 0 && m.armorLevel <= 10
+        && m.relicLevel is int && m.relicLevel >= 0 && m.relicLevel <= 10;
+    }
+
     function isValidPlayerProfile(data, userId) {
       return data.keys().hasAll([
           'uid', 'displayName', 'bannerColor', 'roomId', 'empireClass',
-          'keepLevel', 'powerScore', 'kills', 'scrolls', 'crystals', 'medals',
-          'dragonLevel', 'dragonAspect', 'resources', 'troops',
+          'keepLevel', 'powerScore', 'kills',
+          'diamonds', 'starterDiamondsGranted', 'shieldUntil',
+          'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
+          'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
+          'wallTraps', 'inventory', 'forgedGear',
           'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'uid', 'displayName', 'bannerColor', 'roomId', 'empireClass',
-          'keepLevel', 'powerScore', 'kills', 'scrolls', 'crystals', 'medals',
-          'dragonLevel', 'dragonAspect', 'resources', 'troops',
+          'keepLevel', 'powerScore', 'kills',
+          'diamonds', 'starterDiamondsGranted', 'shieldUntil',
+          'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
+          'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
+          'wallTraps', 'inventory', 'forgedGear',
           'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
           'createdAt', 'updatedAt'
         ])
@@ -100,13 +135,23 @@ service cloud.firestore {
         && data.keepLevel is int && data.keepLevel >= 1 && data.keepLevel <= 25
         && data.powerScore is int && data.powerScore >= 0
         && data.kills is int && data.kills >= 0
+        && data.diamonds is int && data.diamonds >= 0 && data.diamonds <= 10000000
+        && data.starterDiamondsGranted is bool
+        && data.shieldUntil is int && data.shieldUntil >= 0
         && data.scrolls is int && data.scrolls >= 0
         && data.crystals is int && data.crystals >= 0
         && data.medals is int && data.medals >= 0
+        && data.relicShards is int && data.relicShards >= 0
+        && data.honorPoints is int && data.honorPoints >= 0
+        && data.bossDamageTotal is int && data.bossDamageTotal >= 0
         && data.dragonLevel is int && data.dragonLevel >= 1 && data.dragonLevel <= 15
         && data.dragonAspect is string && data.dragonAspect in ['fire', 'ice']
         && isValidResourceMap(data.resources)
         && isValidTroopMap(data.troops)
+        && isValidTroopMap(data.woundedTroops)
+        && isValidWallTrapMap(data.wallTraps)
+        && isValidInventoryMap(data.inventory)
+        && isValidForgedGearMap(data.forgedGear)
         && data.buildingLevels is map && data.buildingLevels.size() <= 20
         && data.researchLevels is map && data.researchLevels.size() <= 12
         && data.unlockedHeroes is list && data.unlockedHeroes.size() <= 9
@@ -191,14 +236,18 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (!('starterDiamondsGranted' in existing()) || existing().starterDiamondsGranted == false || incoming().starterDiamondsGranted == true)
         && (
           isAdmin()
           || (
             isOwner(userId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'bannerColor', 'roomId', 'empireClass',
-              'keepLevel', 'powerScore', 'kills', 'scrolls', 'crystals', 'medals',
-              'dragonLevel', 'dragonAspect', 'resources', 'troops',
+              'keepLevel', 'powerScore', 'kills',
+              'diamonds', 'starterDiamondsGranted', 'shieldUntil',
+              'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
+              'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
+              'wallTraps', 'inventory', 'forgedGear',
               'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
               'updatedAt'
             ])
