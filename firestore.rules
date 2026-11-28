@@ -1,0 +1,199 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'infovareports@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string
+        && data.email.size() >= 3 && data.email.size() <= 180
+        && data.displayName is string
+        && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.role is string
+        && (data.role == 'player' || data.role == 'admin')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResourceMap(m) {
+      return m is map
+        && m.keys().hasAll(['food', 'timber', 'iron', 'gold'])
+        && m.keys().hasOnly(['food', 'timber', 'iron', 'gold'])
+        && m.food is number && m.food >= 0
+        && m.timber is number && m.timber >= 0
+        && m.iron is number && m.iron >= 0
+        && m.gold is number && m.gold >= 0;
+    }
+
+    function isValidTroopMap(m) {
+      return m is map
+        && m.keys().hasAll(['infantry', 'cavalry', 'archers', 'siege'])
+        && m.keys().hasOnly(['infantry', 'cavalry', 'archers', 'siege'])
+        && m.infantry is int && m.infantry >= 0
+        && m.cavalry is int && m.cavalry >= 0
+        && m.archers is int && m.archers >= 0
+        && m.siege is int && m.siege >= 0;
+    }
+
+    function isValidPlayerProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'bannerColor', 'roomId', 'empireClass',
+          'keepLevel', 'powerScore', 'kills', 'scrolls', 'crystals', 'medals',
+          'dragonLevel', 'dragonAspect', 'resources', 'troops',
+          'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'bannerColor', 'roomId', 'empireClass',
+          'keepLevel', 'powerScore', 'kills', 'scrolls', 'crystals', 'medals',
+          'dragonLevel', 'dragonAspect', 'resources', 'troops',
+          'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 30
+        && data.bannerColor is string && data.bannerColor.size() >= 4 && data.bannerColor.size() <= 16
+        && data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 24 && data.roomId.matches('^[A-Z0-9\\-]+$')
+        && data.empireClass is string && data.empireClass in ['none', 'farmer', 'raider', 'trader']
+        && data.keepLevel is int && data.keepLevel >= 1 && data.keepLevel <= 25
+        && data.powerScore is int && data.powerScore >= 0
+        && data.kills is int && data.kills >= 0
+        && data.scrolls is int && data.scrolls >= 0
+        && data.crystals is int && data.crystals >= 0
+        && data.medals is int && data.medals >= 0
+        && data.dragonLevel is int && data.dragonLevel >= 1 && data.dragonLevel <= 15
+        && data.dragonAspect is string && data.dragonAspect in ['fire', 'ice']
+        && isValidResourceMap(data.resources)
+        && isValidTroopMap(data.troops)
+        && data.buildingLevels is map && data.buildingLevels.size() <= 20
+        && data.researchLevels is map && data.researchLevels.size() <= 12
+        && data.unlockedHeroes is list && data.unlockedHeroes.size() <= 9
+        && (data.unlockedHeroes.size() == 0 || data.unlockedHeroes[0] is string)
+        && data.claimedQuests is list && data.claimedQuests.size() <= 20
+        && (data.claimedQuests.size() == 0 || data.claimedQuests[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 180
+        && data.grantedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      // PII Isolation: Only owner or verified admin can read/get user PII
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'player' || isBootstrapAdmin());
+
+      allow update: if isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /playerProfiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidPlayerProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isValidPlayerProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'bannerColor', 'roomId', 'empireClass',
+              'keepLevel', 'powerScore', 'kills', 'scrolls', 'crystals', 'medals',
+              'dragonLevel', 'dragonAspect', 'resources', 'troops',
+              'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isBootstrapAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create, update: if isValidId(userId)
+        && isBootstrapAdmin()
+        && isValidAdminRecord(incoming(), userId)
+        && incoming().grantedAt == request.time;
+      allow delete: if isValidId(userId) && isBootstrapAdmin();
+    }
+  }
+}

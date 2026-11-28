@@ -1,0 +1,94 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private authenticated user account containing PII and role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "role": { "type": "string", "enum": ["player", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Persisted empire progression, resources, troops, heroes, and dragon state for online players.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "bannerColor": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[A-Z0-9\\-]+$" },
+        "empireClass": { "type": "string", "enum": ["none", "farmer", "raider", "trader"] },
+        "keepLevel": { "type": "integer" },
+        "powerScore": { "type": "integer" },
+        "kills": { "type": "integer" },
+        "scrolls": { "type": "integer" },
+        "crystals": { "type": "integer" },
+        "medals": { "type": "integer" },
+        "dragonLevel": { "type": "integer" },
+        "dragonAspect": { "type": "string", "enum": ["fire", "ice"] },
+        "resources": { "type": "object" },
+        "troops": { "type": "object" },
+        "buildingLevels": { "type": "object" },
+        "researchLevels": { "type": "object" },
+        "unlockedHeroes": { "type": "array" },
+        "claimedQuests": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "bannerColor",
+        "roomId",
+        "empireClass",
+        "keepLevel",
+        "powerScore",
+        "kills",
+        "scrolls",
+        "crystals",
+        "medals",
+        "dragonLevel",
+        "dragonAspect",
+        "resources",
+        "troops",
+        "buildingLevels",
+        "researchLevels",
+        "unlockedHeroes",
+        "claimedQuests",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Explicit admin grant record for elevated platform operators.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account records isolated from public leaderboard queries."
+    },
+    "/playerProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Persisted empire progression and tactical stats synced across sessions."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin directory used for privilege checks."
+    }
+  }
+}
