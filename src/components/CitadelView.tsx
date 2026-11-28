@@ -23,13 +23,14 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
-  ARTWORK_PATHS,
   BUILDING_CONFIGS,
   BuildingId,
+  DAILY_QUESTS,
   DragonAspect,
   DragonShoutType,
   Empire,
   EmpireClass,
+  getDailyDateKey,
   SOVEREIGN_QUESTS,
   TECH_CONFIGS,
   totalTroops,
@@ -37,12 +38,14 @@ import {
   WallTrapBag,
 } from '../shared/gameTypes';
 import { BuildingDrawer } from './BuildingDrawer';
-import { ResilientImage } from './ResilientImage';
+import { Citadel3DScene } from './citadel3d/Citadel3DScene';
 
 interface CitadelViewProps {
   empire: Empire;
   onUpgradeBuilding: (id: BuildingId) => void;
   onInstantFinish: (id: BuildingId, useSpeedup?: boolean) => void;
+  onMoveBuilding: (id: BuildingId, gx: number, gy: number) => void;
+  onResetBuildingLayout: () => void;
   onTrainTroops: (troopType: TroopType, count: number) => void;
   onResearchTech: (techId: keyof typeof TECH_CONFIGS) => void;
   onEmpowerDragon: () => void;
@@ -50,7 +53,6 @@ interface CitadelViewProps {
   onActivateDragonShout: (shout: DragonShoutType) => void;
   onTavernSummon: (useScroll: boolean) => void;
   onChooseClass: (empireClass: EmpireClass) => void;
-  onClaimQuest: (questId: string) => void;
   onToggleAutoPilot: (enabled: boolean) => void;
   onHealWounded: (troopType: TroopType | 'all') => void;
   onBuildWallTraps: (trapType: keyof WallTrapBag, count: number) => void;
@@ -58,6 +60,7 @@ interface CitadelViewProps {
   onOpenStore: () => void;
   onOpenTradeCenter: () => void;
   onOpenAiAdvisor: () => void;
+  onOpenQuests: () => void;
   onGoToMap: () => void;
 }
 
@@ -86,6 +89,8 @@ export function CitadelView({
   empire,
   onUpgradeBuilding,
   onInstantFinish,
+  onMoveBuilding,
+  onResetBuildingLayout,
   onTrainTroops,
   onResearchTech,
   onEmpowerDragon,
@@ -93,7 +98,6 @@ export function CitadelView({
   onActivateDragonShout,
   onTavernSummon,
   onChooseClass,
-  onClaimQuest,
   onToggleAutoPilot,
   onHealWounded,
   onBuildWallTraps,
@@ -101,11 +105,12 @@ export function CitadelView({
   onOpenStore,
   onOpenTradeCenter,
   onOpenAiAdvisor,
+  onOpenQuests,
   onGoToMap,
 }: CitadelViewProps) {
   const [selectedBuilding, setSelectedBuilding] = useState<BuildingId>('keep');
   const [filter, setFilter] = useState<'all' | 'core' | 'military' | 'economy'>('all');
-  const [showQuests, setShowQuests] = useState(false);
+  const [arrangeMode, setArrangeMode] = useState(false);
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
@@ -116,7 +121,7 @@ export function CitadelView({
   const wallPct = Math.round((empire.wallHp / Math.max(1, empire.maxWallHp)) * 100);
   const unlockedHeroCount = Object.values(empire.heroes).filter((h) => h.unlocked).length;
 
-  const claimableQuests = SOVEREIGN_QUESTS.filter((q) => {
+  const claimableCampaignCount = SOVEREIGN_QUESTS.filter((q) => {
     if (empire.claimedQuests.includes(q.id)) return false;
     if (q.id === 'q_keep_2') return empire.buildings.keep.level >= 2;
     if (q.id === 'q_class') return empire.empireClass !== 'none';
@@ -124,28 +129,35 @@ export function CitadelView({
     if (q.id === 'q_dragon_2') return empire.dragon.level >= 2;
     if (q.id === 'q_heroes_3') return unlockedHeroCount >= 3;
     return false;
-  });
+  }).length;
+
+  const todayKey = getDailyDateKey();
+  const dq = empire.dailyQuests?.dateKey === todayKey ? empire.dailyQuests : null;
+  const claimableDailyCount = dq
+    ? DAILY_QUESTS.filter((q) => !dq.claimedIds.includes(q.id) && (dq[q.metric] ?? 0) >= q.target).length
+    : 0;
+  const totalReadyQuests = claimableCampaignCount + claimableDailyCount;
 
   const filteredBuildings = ALL_BUILDINGS.filter(
     (bId) => filter === 'all' || BUILDING_CONFIGS[bId].district === filter
   );
 
-  const selectBuilding = (bId: BuildingId) => {
+  const selectBuilding = (bId: BuildingId, scrollOnMobile = true) => {
     setSelectedBuilding(bId);
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+    if (scrollOnMobile && typeof window !== 'undefined' && window.innerWidth < 1024) {
       document.getElementById('citadel-inspector')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
   return (
     <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-y-auto lg:overflow-hidden">
-      {/* Main Inside-Castle City View */}
+      {/* Main Inside-Castle 3D City Builder View */}
       <div className="lg:flex-1 lg:overflow-y-auto p-3 sm:p-4 md:p-5 space-y-4 sm:space-y-5 bg-[#0B0D12]">
         {/* Top Citadel Control Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="font-display text-lg sm:text-xl md:text-2xl font-bold text-[#ECE6D8]">
-              {empire.name}&apos;s Inner Citadel
+              {empire.name}&apos;s 3D Inner Citadel
             </h1>
             <p className="text-xs text-[#989EA9]">
               Keep Lv.{empire.buildings.keep.level} · Walls {Math.round(empire.wallHp)}/{empire.maxWallHp} ({wallPct}%) ·{' '}
@@ -185,11 +197,15 @@ export function CitadelView({
             </button>
             <button
               type="button"
-              onClick={() => setShowQuests((v) => !v)}
-              className="px-3.5 py-2 rounded-lg bg-[#151A24] hover:bg-[#1C2230] border border-[#D4AF37]/35 text-xs font-medium text-[#ECE6D8] flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              onClick={onOpenQuests}
+              className={`px-3.5 py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                totalReadyQuests > 0
+                  ? 'bg-[#10B981]/15 border-[#10B981]/60 text-[#10B981]'
+                  : 'bg-[#151A24] hover:bg-[#1C2230] border-[#D4AF37]/35 text-[#ECE6D8]'
+              }`}
             >
               <Award className="w-3.5 h-3.5 text-[#D4AF37]" />
-              Quests {claimableQuests.length > 0 && `(${claimableQuests.length} Ready)`}
+              Daily &amp; Quests {totalReadyQuests > 0 && `(${totalReadyQuests} Ready)`}
             </button>
             <button
               type="button"
@@ -232,113 +248,16 @@ export function CitadelView({
           </div>
         )}
 
-        {/* Collapsible Sovereign Quests Panel */}
-        {showQuests && (
-          <section className="p-4 rounded-xl bg-[#151A24] border border-[#D4AF37]/35 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-sm font-semibold text-[#D4AF37]">
-                Sovereign Campaign Quests (Earn Scrolls &amp; Dragon Crystals)
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowQuests(false)}
-                className="text-xs text-[#989EA9] hover:text-[#ECE6D8] cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {SOVEREIGN_QUESTS.map((q) => {
-                const claimed = empire.claimedQuests.includes(q.id);
-                const ready = claimableQuests.some((c) => c.id === q.id);
-                return (
-                  <div
-                    key={q.id}
-                    className="p-3 rounded-lg bg-[#0B0D12] border border-white/10 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[#ECE6D8]">{q.title}</div>
-                      <p className="text-[11px] text-[#989EA9]">{q.description}</p>
-                      <p className="text-[11px] text-[#D4AF37] mt-0.5">{q.rewardText}</p>
-                    </div>
-                    {claimed ? (
-                      <span className="text-[11px] text-[#10B981] font-semibold shrink-0">Claimed</span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!ready}
-                        onClick={() => onClaimQuest(q.id)}
-                        className="px-3 py-1.5 rounded bg-[#D4AF37] hover:bg-[#F0CF65] disabled:opacity-35 text-[#0B0D12] text-[11px] font-semibold shrink-0 cursor-pointer"
-                      >
-                        {ready ? 'Claim' : 'Locked'}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* Interactive Aerial Inside-Castle City Map (horizontally scrollable on small mobile viewports) */}
-        <div className="overflow-x-auto rounded-xl border border-[#D4AF37]/30 shadow-2xl bg-[#10131B]">
-          <section className="relative w-full min-w-[640px] aspect-[16/9] min-h-[340px] max-h-[540px] overflow-hidden">
-            <ResilientImage
-              src={ARTWORK_PATHS.citadelInsideCity}
-              alt="Inside Castle City Map"
-              className="w-full h-full object-cover select-none"
-              fallbackLabel="Inner Citadel City"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0D12]/50 via-transparent to-[#0B0D12]/30 pointer-events-none" />
-
-            {/* Interactive Clickable Building Hotspots positioned on the City Map */}
-            {ALL_BUILDINGS.map((bId) => {
-              const cfg = BUILDING_CONFIGS[bId];
-              const state = empire.buildings[bId];
-              const Icon = BUILDING_ICONS[bId];
-              const isSelected = selectedBuilding === bId;
-              const isUpgrading = Boolean(state.upgradingUntil && state.upgradingUntil > now);
-              const remainSec =
-                isUpgrading && state.upgradingUntil
-                  ? Math.max(0, Math.ceil((state.upgradingUntil - now) / 1000))
-                  : 0;
-
-              return (
-                <button
-                  key={bId}
-                  type="button"
-                  onClick={() => selectBuilding(bId)}
-                  style={{ left: `${cfg.mapPos.x}%`, top: `${cfg.mapPos.y}%` }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 group flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-transform duration-150 hover:scale-105 cursor-pointer shadow-lg ${
-                    isSelected
-                      ? 'bg-[#D4AF37] border-white text-[#0B0D12] z-20 scale-105'
-                      : isUpgrading
-                        ? 'bg-[#151A24]/95 border-[#F59E0B] text-[#ECE6D8] z-10'
-                        : 'bg-[#0B0D12]/88 backdrop-blur-sm border-[#D4AF37]/45 text-[#ECE6D8] hover:border-[#F0CF65] z-10'
-                  }`}
-                >
-                  <Icon
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      isSelected ? 'text-[#0B0D12]' : 'text-[#D4AF37]'
-                    }`}
-                  />
-                  <span className="text-[11px] font-semibold whitespace-nowrap">{cfg.name}</span>
-                  <span
-                    className={`text-[10px] font-mono-num font-bold px-1 rounded ${
-                      isSelected
-                        ? 'bg-[#0B0D12]/20 text-[#0B0D12]'
-                        : isUpgrading
-                          ? 'text-[#F59E0B]'
-                          : 'text-[#D4AF37]'
-                    }`}
-                  >
-                    {isUpgrading ? `${remainSec}s` : `L${state.level}`}
-                  </span>
-                </button>
-              );
-            })}
-          </section>
-        </div>
+        {/* Interactive 3D Citadel City Builder Viewport */}
+        <Citadel3DScene
+          empire={empire}
+          selectedBuilding={selectedBuilding}
+          arrangeMode={arrangeMode}
+          onToggleArrangeMode={() => setArrangeMode((v) => !v)}
+          onSelectBuilding={(bId) => selectBuilding(bId, !arrangeMode)}
+          onMoveBuilding={(bId, gx, gy) => onMoveBuilding(bId, gx, gy)}
+          onResetLayout={onResetBuildingLayout}
+        />
 
         {/* Active Research Banner */}
         {empire.activeResearch && (

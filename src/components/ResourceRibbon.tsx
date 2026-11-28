@@ -1,4 +1,4 @@
-import { CloudCheck, Cpu, Gem, Shield, Volume2, VolumeX } from 'lucide-react';
+import { AlertTriangle, CloudCheck, Cpu, Gem, Loader2, Shield, Volume2, VolumeX } from 'lucide-react';
 import { Empire, totalTroops } from '../shared/gameTypes';
 
 interface ResourceRibbonProps {
@@ -8,6 +8,7 @@ interface ResourceRibbonProps {
   maxMarches: number;
   muted: boolean;
   syncedEmail?: string | null;
+  cloudSyncStatus?: 'synced' | 'saving' | 'error';
   onToggleMute: () => void;
   onOpenStore: () => void;
 }
@@ -19,6 +20,7 @@ export function ResourceRibbon({
   maxMarches,
   muted,
   syncedEmail,
+  cloudSyncStatus = 'synced',
   onToggleMute,
   onOpenStore,
 }: ResourceRibbonProps) {
@@ -116,11 +118,27 @@ export function ResourceRibbon({
         {syncedEmail && (
           <>
             <span
-              className="hidden lg:inline-flex items-center gap-1 text-[#10B981]"
+              className={`hidden lg:inline-flex items-center gap-1 ${
+                cloudSyncStatus === 'error'
+                  ? 'text-[#FCA5A5]'
+                  : cloudSyncStatus === 'saving'
+                    ? 'text-[#D4AF37]'
+                    : 'text-[#10B981]'
+              }`}
               title={`Cloud synced to ${syncedEmail}`}
             >
-              <CloudCheck className="w-3 h-3" />
-              Synced
+              {cloudSyncStatus === 'error' ? (
+                <AlertTriangle className="w-3 h-3" />
+              ) : cloudSyncStatus === 'saving' ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <CloudCheck className="w-3 h-3" />
+              )}
+              {cloudSyncStatus === 'error'
+                ? 'Sync Error'
+                : cloudSyncStatus === 'saving'
+                  ? 'Saving...'
+                  : 'Saved'}
             </span>
             <span className="hidden lg:inline text-white/20" aria-hidden="true">·</span>
           </>

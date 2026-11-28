@@ -11,6 +11,9 @@ export interface SharedRealmGeometries {
   turret: THREE.CylinderGeometry;
   turretRoof: THREE.ConeGeometry;
   curtainWall: THREE.BoxGeometry;
+  merlonBox: THREE.BoxGeometry;
+  gateArch: THREE.BoxGeometry;
+  torchFlame: THREE.ConeGeometry;
   flagPole: THREE.CylinderGeometry;
   flagBanner: THREE.BoxGeometry;
   shieldDome: THREE.SphereGeometry;
@@ -24,8 +27,14 @@ export interface SharedRealmGeometries {
   wheatBlock: THREE.BoxGeometry;
   knightBody: THREE.CylinderGeometry;
   knightHead: THREE.SphereGeometry;
+  spearShaft: THREE.CylinderGeometry;
+  horseBody: THREE.BoxGeometry;
+  wheelCylinder: THREE.CylinderGeometry;
   dragonBody: THREE.ConeGeometry;
-  dragonWing: THREE.BufferGeometry;
+  dragonNeck: THREE.CylinderGeometry;
+  dragonTailSeg: THREE.ConeGeometry;
+  dragonWingInner: THREE.BufferGeometry;
+  dragonWingOuter: THREE.BufferGeometry;
   dragonAuraRing: THREE.RingGeometry;
   dispose: () => void;
 }
@@ -38,6 +47,9 @@ export function createSharedRealmGeometries(): SharedRealmGeometries {
   const turret = new THREE.CylinderGeometry(0.55, 0.65, 2.5, 8);
   const turretRoof = new THREE.ConeGeometry(0.75, 1.1, 8);
   const curtainWall = new THREE.BoxGeometry(3.8, 1.45, 0.52);
+  const merlonBox = new THREE.BoxGeometry(0.48, 0.34, 0.56);
+  const gateArch = new THREE.BoxGeometry(1.25, 1.65, 0.72);
+  const torchFlame = new THREE.ConeGeometry(0.18, 0.45, 6);
   const flagPole = new THREE.CylinderGeometry(0.06, 0.06, 2.1, 6);
   const flagBanner = new THREE.BoxGeometry(1.05, 0.55, 0.08);
   const shieldDome = new THREE.SphereGeometry(5.1, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.54);
@@ -49,23 +61,47 @@ export function createSharedRealmGeometries(): SharedRealmGeometries {
   const treeCone = new THREE.ConeGeometry(1.05, 2.7, 7);
   const treeTrunk = new THREE.CylinderGeometry(0.24, 0.34, 1.1, 6);
   const wheatBlock = new THREE.BoxGeometry(0.85, 0.75, 0.85);
-  const knightBody = new THREE.CylinderGeometry(0.32, 0.42, 1.15, 7);
-  const knightHead = new THREE.SphereGeometry(0.26, 8, 8);
-  const dragonBody = new THREE.ConeGeometry(0.55, 2.8, 7);
+  const knightBody = new THREE.CylinderGeometry(0.28, 0.36, 0.95, 7);
+  const knightHead = new THREE.SphereGeometry(0.24, 8, 8);
+  const spearShaft = new THREE.CylinderGeometry(0.04, 0.04, 1.65, 5);
+  const horseBody = new THREE.BoxGeometry(0.46, 0.5, 1.15);
+  const wheelCylinder = new THREE.CylinderGeometry(0.36, 0.36, 0.14, 10);
+  wheelCylinder.rotateZ(Math.PI / 2);
+
+  const dragonBody = new THREE.ConeGeometry(0.54, 2.2, 8);
   dragonBody.rotateX(Math.PI / 2);
 
-  // Triangular swept wing geometry hinged at x = 0
-  const dragonWing = new THREE.BufferGeometry();
-  const wingVerts = new Float32Array([
-    0, 0, 0.55,
-    2.6, 0.15, -0.35,
-    1.1, 0, -1.05,
-    0, 0, -0.6,
-    0, 0, 0.55,
-    1.1, 0, -1.05,
+  const dragonNeck = new THREE.CylinderGeometry(0.22, 0.36, 1.15, 7);
+  dragonNeck.rotateX(Math.PI / 2.6);
+
+  const dragonTailSeg = new THREE.ConeGeometry(0.28, 0.95, 6);
+  dragonTailSeg.rotateX(-Math.PI / 2);
+
+  // Inner wing segment hinged at shoulder (x = 0 -> x = 1.45)
+  const dragonWingInner = new THREE.BufferGeometry();
+  const innerVerts = new Float32Array([
+    0, 0, 0.45,
+    1.45, 0.08, 0.25,
+    1.45, 0.0, -0.78,
+    0, 0, -0.58,
+    0, 0, 0.45,
+    1.45, 0.0, -0.78,
   ]);
-  dragonWing.setAttribute('position', new THREE.BufferAttribute(wingVerts, 3));
-  dragonWing.computeVertexNormals();
+  dragonWingInner.setAttribute('position', new THREE.BufferAttribute(innerVerts, 3));
+  dragonWingInner.computeVertexNormals();
+
+  // Outer swept bat wing tip hinged at elbow (x = 0 -> x = 1.75)
+  const dragonWingOuter = new THREE.BufferGeometry();
+  const outerVerts = new Float32Array([
+    0, 0, 0.25,
+    1.75, 0.12, -0.35,
+    0.85, 0, -0.95,
+    0, 0, -0.78,
+    0, 0, 0.25,
+    0.85, 0, -0.95,
+  ]);
+  dragonWingOuter.setAttribute('position', new THREE.BufferAttribute(outerVerts, 3));
+  dragonWingOuter.computeVertexNormals();
 
   const dragonAuraRing = new THREE.RingGeometry(1.5, 2.2, 24);
 
@@ -77,6 +113,9 @@ export function createSharedRealmGeometries(): SharedRealmGeometries {
     turret,
     turretRoof,
     curtainWall,
+    merlonBox,
+    gateArch,
+    torchFlame,
     flagPole,
     flagBanner,
     shieldDome,
@@ -90,8 +129,14 @@ export function createSharedRealmGeometries(): SharedRealmGeometries {
     wheatBlock,
     knightBody,
     knightHead,
+    spearShaft,
+    horseBody,
+    wheelCylinder,
     dragonBody,
-    dragonWing,
+    dragonNeck,
+    dragonTailSeg,
+    dragonWingInner,
+    dragonWingOuter,
     dragonAuraRing,
   ];
 
@@ -103,6 +148,9 @@ export function createSharedRealmGeometries(): SharedRealmGeometries {
     turret,
     turretRoof,
     curtainWall,
+    merlonBox,
+    gateArch,
+    torchFlame,
     flagPole,
     flagBanner,
     shieldDome,
@@ -116,8 +164,14 @@ export function createSharedRealmGeometries(): SharedRealmGeometries {
     wheatBlock,
     knightBody,
     knightHead,
+    spearShaft,
+    horseBody,
+    wheelCylinder,
     dragonBody,
-    dragonWing,
+    dragonNeck,
+    dragonTailSeg,
+    dragonWingInner,
+    dragonWingOuter,
     dragonAuraRing,
     dispose: () => {
       for (const g of all) g.dispose();
@@ -169,7 +223,7 @@ export function createCastleGroup(
   plinth.receiveShadow = true;
   group.add(plinth);
 
-  // 2. Outer Curtain Walls (4 sides)
+  // 2. Outer Curtain Walls + Battlement Merlons (4 sides)
   const wallOffsets: Array<[number, number, number]> = [
     [0, 2.05, 0],
     [0, -2.05, 0],
@@ -183,6 +237,36 @@ export function createCastleGroup(
     wall.castShadow = true;
     wall.receiveShadow = true;
     group.add(wall);
+
+    // 3 merlons per wall crest
+    for (let mIdx = -1; mIdx <= 1; mIdx++) {
+      const merlon = new THREE.Mesh(geos.merlonBox, mats.stoneWall);
+      const along = mIdx * 1.15;
+      merlon.position.set(
+        rot === 0 ? wx + along : wx,
+        2.28,
+        rot === 0 ? wz : wz + along
+      );
+      merlon.rotation.y = rot;
+      group.add(merlon);
+    }
+  }
+
+  // Front Gatehouse & Portcullis with Twin Torches
+  const gatehouse = new THREE.Mesh(geos.gateArch, mats.stoneDark);
+  gatehouse.position.set(0, 1.5, 2.25);
+  gatehouse.castShadow = true;
+  group.add(gatehouse);
+
+  const portcullis = new THREE.Mesh(geos.merlonBox, mats.bronze);
+  portcullis.scale.set(1.5, 2.4, 0.35);
+  portcullis.position.set(0, 1.15, 2.52);
+  group.add(portcullis);
+
+  for (const sx of [-0.88, 0.88]) {
+    const torch = new THREE.Mesh(geos.torchFlame, mats.fireEmissive);
+    torch.position.set(sx, 2.35, 2.58);
+    group.add(torch);
   }
 
   // 3. 4 Corner Turrets + Conical Roofs
@@ -249,7 +333,7 @@ export function createCastleGroup(
   // 7. Home Orbiting Wyrm if stationed in Citadel
   let wyrmGroup: THREE.Group | null = null;
   if (opts.hasHomeDragon) {
-    wyrmGroup = createDragonModel(geos, mats, opts.dragonAspect, 0.72);
+    wyrmGroup = createDragonModel(geos, mats, opts.dragonAspect, 0.78);
     wyrmGroup.position.set(2.5, keepRoof.position.y + 1.4, 0);
     group.add(wyrmGroup);
   }
@@ -296,7 +380,6 @@ export function createThroneGroup(
   shadow.position.y = 0.03;
   group.add(shadow);
 
-  // Stepped Imperial Marble Base
   const base1 = new THREE.Mesh(geos.plinth, mats.stoneDark);
   base1.scale.set(2.3, 1.3, 2.3);
   base1.position.y = 0.45;
@@ -309,7 +392,6 @@ export function createThroneGroup(
   base2.castShadow = true;
   group.add(base2);
 
-  // 4 Golden Obelisks
   const angles = [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4];
   for (const ang of angles) {
     const ob = new THREE.Mesh(geos.keepSpire, mats.gold);
@@ -319,7 +401,6 @@ export function createThroneGroup(
     group.add(ob);
   }
 
-  // Central Obsidian Spire & Gilded Crown Spire
   const spire = new THREE.Mesh(geos.keepBase, mats.marble);
   spire.scale.set(1.3, 2.2, 1.3);
   spire.position.y = 4.2;
@@ -427,7 +508,6 @@ export function createTradeOutpostGroup(
   plinth.position.y = 0.24;
   group.add(plinth);
 
-  // Market stalls + canopies
   const stallOffsets: Array<[number, number]> = [
     [-1.4, 1.1],
     [1.4, 1.1],
@@ -513,7 +593,6 @@ export function createResourceNodeGroup(
       group.add(foliage);
     }
   } else {
-    // FARM_NODE
     const base = new THREE.Mesh(geos.plinth, mats.wood);
     base.scale.set(0.68, 0.35, 0.68);
     base.position.y = 0.12;
@@ -558,35 +637,108 @@ export function createDragonModel(
   const group = new THREE.Group();
   const bodyMat = aspect === 'ice' ? mats.iceEmissive : mats.fireEmissive;
 
+  // Armored Torso
   const body = new THREE.Mesh(geos.dragonBody, bodyMat);
+  body.castShadow = true;
   group.add(body);
 
+  // Dorsal spine ridges
+  for (let s = 0; s < 3; s++) {
+    const spine = new THREE.Mesh(geos.torchFlame, mats.gold);
+    spine.scale.set(0.7, 0.9, 0.7);
+    spine.position.set(0, 0.48 - s * 0.05, 0.55 - s * 0.55);
+    group.add(spine);
+  }
+
+  // Neck + Horned Head + Jaw Ember
+  const neckGroup = new THREE.Group();
+  neckGroup.name = 'neckGroup';
+  neckGroup.position.set(0, 0.15, 0.95);
+  const neck = new THREE.Mesh(geos.dragonNeck, bodyMat);
+  neck.position.set(0, 0.25, 0.35);
+  neckGroup.add(neck);
+
   const head = new THREE.Mesh(geos.resourceCrystal, mats.gold);
-  head.scale.set(0.42, 0.42, 0.75);
-  head.position.set(0, 0.18, 1.55);
-  group.add(head);
+  head.scale.set(0.36, 0.36, 0.72);
+  head.position.set(0, 0.52, 0.92);
+  neckGroup.add(head);
 
-  const leftWing = new THREE.Mesh(geos.dragonWing, bodyMat);
-  leftWing.name = 'leftWing';
-  leftWing.position.set(0.25, 0.15, 0.1);
-  group.add(leftWing);
+  const jawCore = new THREE.Mesh(geos.torchFlame, bodyMat);
+  jawCore.rotation.x = Math.PI / 2;
+  jawCore.scale.set(0.65, 0.9, 0.65);
+  jawCore.position.set(0, 0.46, 1.48);
+  neckGroup.add(jawCore);
+  group.add(neckGroup);
 
-  const rightWing = new THREE.Mesh(geos.dragonWing, bodyMat);
-  rightWing.name = 'rightWing';
-  rightWing.scale.x = -1;
-  rightWing.position.set(-0.25, 0.15, 0.1);
-  group.add(rightWing);
+  // 4-Segment Articulated Tail
+  let tailParent: THREE.Object3D = group;
+  for (let t = 0; t < 4; t++) {
+    const segGroup = new THREE.Group();
+    segGroup.name = `tail${t}`;
+    segGroup.position.set(0, t === 0 ? 0.02 : 0, t === 0 ? -1.05 : -0.68);
+    const segMesh = new THREE.Mesh(geos.dragonTailSeg, bodyMat);
+    const sc = 1 - t * 0.19;
+    segMesh.scale.set(sc, sc, sc);
+    segMesh.position.set(0, 0, -0.35);
+    segGroup.add(segMesh);
+    tailParent.add(segGroup);
+    tailParent = segGroup;
+  }
+
+  // Articulated 2-Joint Left & Right Wings
+  const leftInner = new THREE.Group();
+  leftInner.name = 'leftWingInner';
+  leftInner.position.set(0.28, 0.2, 0.15);
+  leftInner.add(new THREE.Mesh(geos.dragonWingInner, bodyMat));
+  const leftOuter = new THREE.Group();
+  leftOuter.name = 'leftWingOuter';
+  leftOuter.position.set(1.45, 0.04, 0);
+  leftOuter.add(new THREE.Mesh(geos.dragonWingOuter, bodyMat));
+  leftInner.add(leftOuter);
+  group.add(leftInner);
+
+  const rightInner = new THREE.Group();
+  rightInner.name = 'rightWingInner';
+  rightInner.scale.x = -1;
+  rightInner.position.set(-0.28, 0.2, 0.15);
+  rightInner.add(new THREE.Mesh(geos.dragonWingInner, bodyMat));
+  const rightOuter = new THREE.Group();
+  rightOuter.name = 'rightWingOuter';
+  rightOuter.position.set(1.45, 0.04, 0);
+  rightOuter.add(new THREE.Mesh(geos.dragonWingOuter, bodyMat));
+  rightInner.add(rightOuter);
+  group.add(rightInner);
 
   group.scale.setScalar(scale);
   return group;
 }
 
 export function animateDragonWings(dragon: THREE.Group, elapsedSec: number, speed = 7.5): void {
-  const flap = Math.sin(elapsedSec * speed) * 0.65;
-  const lw = dragon.getObjectByName('leftWing');
-  const rw = dragon.getObjectByName('rightWing');
-  if (lw) lw.rotation.z = flap;
-  if (rw) rw.rotation.z = -flap;
+  const phase = elapsedSec * speed;
+  const innerFlap = Math.sin(phase) * 0.56;
+  const outerLagFlap = Math.sin(phase - 0.85) * 0.44;
+
+  const li = dragon.getObjectByName('leftWingInner');
+  const lo = dragon.getObjectByName('leftWingOuter');
+  const ri = dragon.getObjectByName('rightWingInner');
+  const ro = dragon.getObjectByName('rightWingOuter');
+  if (li) li.rotation.z = innerFlap;
+  if (lo) lo.rotation.z = outerLagFlap;
+  if (ri) ri.rotation.z = -innerFlap;
+  if (ro) ro.rotation.z = outerLagFlap;
+
+  // Undulating neck + 4-segment tail whip
+  const neck = dragon.getObjectByName('neckGroup');
+  if (neck) {
+    neck.rotation.x = Math.sin(phase * 0.5) * 0.08;
+  }
+  for (let t = 0; t < 4; t++) {
+    const seg = dragon.getObjectByName(`tail${t}`);
+    if (seg) {
+      seg.rotation.y = Math.sin(phase * 0.65 - t * 0.75) * (0.14 + t * 0.05);
+      seg.rotation.x = Math.cos(phase * 0.5 - t * 0.6) * 0.06;
+    }
+  }
 }
 
 export function createMarchGroup(
@@ -601,39 +753,122 @@ export function createMarchGroup(
   const mat = mats.getBannerMaterial(bannerHex);
 
   if (isCaravan) {
-    // Covered merchant wagon
+    // 4-wheeled covered trade wagon + front draught horse
     const bed = new THREE.Mesh(geos.wheatBlock, mats.wood);
-    bed.scale.set(2.0, 0.7, 1.2);
-    bed.position.y = 0.55;
+    bed.scale.set(1.4, 0.55, 2.2);
+    bed.position.set(0, 0.62, -0.35);
     group.add(bed);
 
     const cover = new THREE.Mesh(geos.turret, mats.emeraldEmissive);
-    cover.rotation.z = Math.PI / 2;
-    cover.scale.set(0.95, 0.75, 0.95);
-    cover.position.y = 1.25;
+    cover.rotation.x = Math.PI / 2;
+    cover.scale.set(1.05, 0.72, 1.05);
+    cover.position.set(0, 1.25, -0.35);
     group.add(cover);
-  } else {
-    const offsets: Array<[number, number]> = [
-      [0, 0.75],
-      [-0.7, -0.45],
-      [0.7, -0.45],
+
+    const wheelCoords: Array<[number, number]> = [
+      [-0.78, 0.35],
+      [0.78, 0.35],
+      [-0.78, -1.05],
+      [0.78, -1.05],
     ];
-    for (const [kx, kz] of offsets) {
+    wheelCoords.forEach(([wx, wz], idx) => {
+      const wheel = new THREE.Mesh(geos.wheelCylinder, mats.bronze);
+      wheel.name = `wheel${idx}`;
+      wheel.position.set(wx, 0.36, wz);
+      group.add(wheel);
+    });
+
+    const horse = new THREE.Group();
+    horse.name = 'leadHorse';
+    horse.position.set(0, 0.52, 1.25);
+    const hBody = new THREE.Mesh(geos.horseBody, mats.wood);
+    horse.add(hBody);
+    const hHead = new THREE.Mesh(geos.knightHead, mats.marble);
+    hHead.position.set(0, 0.45, 0.52);
+    horse.add(hHead);
+    group.add(horse);
+  } else {
+    // Mounted Cavalry Commander in vanguard
+    const vanguard = new THREE.Group();
+    vanguard.name = 'soldier0';
+    vanguard.position.set(0, 0, 1.05);
+    const steed = new THREE.Mesh(geos.horseBody, mats.stoneDark);
+    steed.position.y = 0.52;
+    vanguard.add(steed);
+    const riderBody = new THREE.Mesh(geos.knightBody, mat);
+    riderBody.position.y = 1.15;
+    vanguard.add(riderBody);
+    const riderHead = new THREE.Mesh(geos.knightHead, mats.gold);
+    riderHead.position.y = 1.75;
+    vanguard.add(riderHead);
+    const lance = new THREE.Mesh(geos.spearShaft, mats.gold);
+    lance.position.set(0.32, 1.45, 0.15);
+    vanguard.add(lance);
+    const pennant = new THREE.Mesh(geos.flagBanner, mat);
+    pennant.name = 'marchBanner';
+    pennant.scale.set(0.65, 0.55, 0.65);
+    pennant.position.set(0.32, 2.05, -0.15);
+    vanguard.add(pennant);
+    group.add(vanguard);
+
+    // Marching Infantry Escorts
+    const escorts: Array<[number, number]> = [
+      [-0.78, -0.35],
+      [0.78, -0.35],
+      [0, -1.05],
+    ];
+    escorts.forEach(([kx, kz], idx) => {
+      const unit = new THREE.Group();
+      unit.name = `soldier${idx + 1}`;
+      unit.position.set(kx, 0, kz);
       const body = new THREE.Mesh(geos.knightBody, mat);
-      body.position.set(kx, 0.6, kz);
-      group.add(body);
+      body.position.y = 0.55;
+      unit.add(body);
       const head = new THREE.Mesh(geos.knightHead, mats.marble);
-      head.position.set(kx, 1.35, kz);
-      group.add(head);
-    }
+      head.position.y = 1.18;
+      unit.add(head);
+      const spear = new THREE.Mesh(geos.spearShaft, mats.bronze);
+      spear.scale.set(0.9, 0.85, 0.9);
+      spear.position.set(0.24, 0.95, 0.08);
+      unit.add(spear);
+      group.add(unit);
+    });
   }
 
   let wyrm: THREE.Group | null = null;
   if (hasDragon) {
-    wyrm = createDragonModel(geos, mats, dragonAspect, 0.85);
-    wyrm.position.set(0, 4.2, 0);
+    wyrm = createDragonModel(geos, mats, dragonAspect, 0.88);
+    wyrm.position.set(0, 4.4, 0);
     group.add(wyrm);
   }
 
   return { group, wyrm };
 }
+
+export function animateMarchItem(marchGroup: THREE.Group, elapsedSec: number, seed: number): void {
+  // Spin caravan wheels & trot draught horse if present
+  const horse = marchGroup.getObjectByName('leadHorse');
+  if (horse) {
+    horse.position.y = 0.52 + Math.abs(Math.sin(elapsedSec * 9.5 + seed)) * 0.14;
+    horse.rotation.x = Math.sin(elapsedSec * 9.5 + seed) * 0.08;
+    for (let w = 0; w < 4; w++) {
+      const wheel = marchGroup.getObjectByName(`wheel${w}`);
+      if (wheel) wheel.rotation.x = elapsedSec * 9.0;
+    }
+    return;
+  }
+
+  // Stride bob + side sway for cavalry commander & marching soldiers
+  for (let s = 0; s < 4; s++) {
+    const unit = marchGroup.getObjectByName(`soldier${s}`);
+    if (!unit) continue;
+    const phase = elapsedSec * (s === 0 ? 10.5 : 8.5) + s * 1.1 + seed;
+    unit.position.y = Math.abs(Math.sin(phase)) * (s === 0 ? 0.18 : 0.11);
+    unit.rotation.z = Math.sin(phase * 0.5) * 0.07;
+  }
+  const banner = marchGroup.getObjectByName('marchBanner');
+  if (banner) {
+    banner.rotation.y = Math.sin(elapsedSec * 6.5 + seed) * 0.35;
+  }
+}
+

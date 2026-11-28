@@ -4,6 +4,7 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -166,6 +167,38 @@ async function startServer() {
     },
   });
 
+  const worldStatePath =
+    process.env.WORLD_STATE_PATH?.trim() || path.join(__dirname, '.data', 'realm-state.json');
+
+  function loadPersistedWorldState(): void {
+    try {
+      if (fs.existsSync(worldStatePath)) {
+        const raw = fs.readFileSync(worldStatePath, 'utf8');
+        const parsed = JSON.parse(raw) as unknown;
+        const count = engine.importWorldState(parsed);
+        if (count > 0) {
+          console.log(`Restored ${count} realm room(s) from ${worldStatePath}`);
+        }
+      }
+    } catch (err) {
+      console.warn('Could not load saved realm snapshot:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  function savePersistedWorldState(): void {
+    try {
+      const dir = path.dirname(worldStatePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${worldStatePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(engine.exportWorldState()), 'utf8');
+      fs.renameSync(tmp, worldStatePath);
+    } catch {
+      // Safe no-op on ephemeral or read-only filesystems; Firestore remains source of truth for accounts
+    }
+  }
+
+  loadPersistedWorldState();
+
   // Periodic authoritative tick (250ms) and throttled broadcast (500ms)
   setInterval(() => {
     const now = Date.now();
@@ -174,6 +207,18 @@ async function startServer() {
       lastBroadcastTime = now;
     }
   }, 250);
+
+  // Periodic atomic realm state snapshot (every 25s) + graceful shutdown flush
+  setInterval(() => {
+    savePersistedWorldState();
+  }, 25000);
+
+  const flushAndExit = () => {
+    savePersistedWorldState();
+    process.exit(0);
+  };
+  process.once('SIGTERM', flushAndExit);
+  process.once('SIGINT', flushAndExit);
 
   // Public Health & Room Discovery
   app.get('/api/health', (_req, res) => {
@@ -426,6 +471,12 @@ async function startServer() {
         case 'building:instant':
           err = engine.instantFinishBuilding(room, empire, msg.payload.buildingId, msg.payload.useSpeedup);
           break;
+        case 'building:move':
+          err = engine.moveBuilding(room, empire, msg.payload.buildingId, msg.payload.gx, msg.payload.gy);
+          break;
+        case 'building:reset_layout':
+          err = engine.resetBuildingLayout(room, empire);
+          break;
         case 'troop:train':
           err = engine.trainTroops(room, empire, msg.payload.troopType, msg.payload.count);
           break;
@@ -494,6 +545,9 @@ async function startServer() {
           break;
         case 'quest:claim':
           err = engine.claimQuest(room, empire, msg.payload.questId);
+          break;
+        case 'quest:claim_daily':
+          err = engine.claimDailyQuest(room, empire, msg.payload.questId);
           break;
         case 'march:dispatch':
           err = engine.dispatchMarch(room, empire, msg.payload);

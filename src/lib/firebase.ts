@@ -21,8 +21,16 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ADMIN_EMAIL,
+  BUILDING_CONFIGS,
+  CITADEL_GRID_SIZE,
+  createDefaultDailyQuests,
+  DEFAULT_BUILDING_LAYOUT,
+  getDailyDateKey,
   STARTING_DIAMONDS,
   type AiAccessRequestRecord,
+  type BuildingId,
+  type CitadelSlotCoord,
+  type DailyQuestProgress,
   type Empire,
   type HeroId,
   type SavedProfilePayload,
@@ -158,6 +166,47 @@ export async function ensureUserAccountDoc(user: User): Promise<void> {
   }
 }
 
+function sanitizeBuildingLayout(raw: unknown): Record<string, CitadelSlotCoord> {
+  const out: Record<string, CitadelSlotCoord> = {};
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  for (const key of Object.keys(BUILDING_CONFIGS) as BuildingId[]) {
+    const def = DEFAULT_BUILDING_LAYOUT[key];
+    const candidate = src[key] as { gx?: unknown; gy?: unknown } | undefined;
+    const gx = candidate && typeof candidate.gx === 'number' && Number.isFinite(candidate.gx)
+      ? Math.max(0, Math.min(CITADEL_GRID_SIZE - 1, Math.floor(candidate.gx)))
+      : def.gx;
+    const gy = candidate && typeof candidate.gy === 'number' && Number.isFinite(candidate.gy)
+      ? Math.max(0, Math.min(CITADEL_GRID_SIZE - 1, Math.floor(candidate.gy)))
+      : def.gy;
+    out[key] = { gx, gy };
+  }
+  return out;
+}
+
+function sanitizeDailyQuests(raw: unknown): DailyQuestProgress {
+  const today = getDailyDateKey();
+  const base = createDefaultDailyQuests(today);
+  if (!raw || typeof raw !== 'object') return base;
+  const src = raw as Record<string, unknown>;
+  const dateKey = typeof src.dateKey === 'string' && src.dateKey.length >= 8 ? src.dateKey.slice(0, 16) : '';
+  if (dateKey !== today) {
+    return base;
+  }
+  const claimed = Array.isArray(src.claimedIds)
+    ? src.claimedIds.filter((id): id is string => typeof id === 'string').slice(0, 10)
+    : [];
+  return {
+    dateKey: today,
+    upgradesCompleted: Math.max(0, Math.floor(Number(src.upgradesCompleted || 0))),
+    troopsTrained: Math.max(0, Math.floor(Number(src.troopsTrained || 0))),
+    marchesSent: Math.max(0, Math.floor(Number(src.marchesSent || 0))),
+    resourcesGathered: Math.max(0, Math.floor(Number(src.resourcesGathered || 0))),
+    bossOrPvpBattles: Math.max(0, Math.floor(Number(src.bossOrPvpBattles || 0))),
+    tradeActions: Math.max(0, Math.floor(Number(src.tradeActions || 0))),
+    claimedIds: claimed,
+  };
+}
+
 function hydrateProfileDoc(uid: string, d: Record<string, unknown>): SavedProfilePayload {
   const res = (d.resources as Record<string, unknown>) || {};
   const trp = (d.troops as Record<string, unknown>) || {};
@@ -168,7 +217,12 @@ function hydrateProfileDoc(uid: string, d: Record<string, unknown>): SavedProfil
 
   const alreadyGranted = d.starterDiamondsGranted === true;
   const rawDiamonds = typeof d.diamonds === 'number' ? d.diamonds : 0;
-  const diamonds = alreadyGranted ? Math.max(0, Math.floor(rawDiamonds)) : Math.max(STARTING_DIAMONDS, Math.floor(rawDiamonds) + STARTING_DIAMONDS);
+  const diamonds = alreadyGranted
+    ? Math.max(0, Math.floor(rawDiamonds))
+    : Math.max(STARTING_DIAMONDS, Math.floor(rawDiamonds) + STARTING_DIAMONDS);
+
+  const rawMapX = typeof d.mapX === 'number' && Number.isFinite(d.mapX) ? Math.floor(d.mapX) : 500;
+  const rawMapY = typeof d.mapY === 'number' && Number.isFinite(d.mapY) ? Math.floor(d.mapY) : 500;
 
   return {
     uid: String(d.uid || uid),
@@ -176,6 +230,8 @@ function hydrateProfileDoc(uid: string, d: Record<string, unknown>): SavedProfil
     bannerColor: String(d.bannerColor || '#D4AF37'),
     roomId: String(d.roomId || 'VALORIA-1'),
     empireClass: (d.empireClass as SavedProfilePayload['empireClass']) || 'none',
+    mapX: Math.max(0, Math.min(999, rawMapX)),
+    mapY: Math.max(0, Math.min(999, rawMapY)),
     keepLevel: Number(d.keepLevel || 1),
     powerScore: Number(d.powerScore || 0),
     kills: Number(d.kills || 0),
@@ -226,39 +282,24 @@ function hydrateProfileDoc(uid: string, d: Record<string, unknown>): SavedProfil
       relicLevel: Number(gear.relicLevel ?? 0),
     },
     buildingLevels: (d.buildingLevels as Record<string, number>) || {},
+    buildingLayout: sanitizeBuildingLayout(d.buildingLayout),
     researchLevels: (d.researchLevels as Record<string, number>) || {},
     unlockedHeroes: Array.isArray(d.unlockedHeroes) ? (d.unlockedHeroes as string[]) : ['aldric'],
     claimedQuests: Array.isArray(d.claimedQuests) ? (d.claimedQuests as string[]) : [],
+    dailyQuests: sanitizeDailyQuests(d.dailyQuests),
   };
 }
 
-export async function loadSavedPlayerProfile(uid: string): Promise<SavedProfilePayload | null> {
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
-  const path = `playerProfiles/${uid}`;
-  try {
-    const snap = await getDoc(doc(db, 'playerProfiles', uid));
-    if (!snap.exists()) return null;
-    return hydrateProfileDoc(uid, snap.data());
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export async function saveEmpireProfileToFirestore(
+export function empireToSavedProfile(
   uid: string,
   roomId: string,
   empire: Empire
-): Promise<void> {
-  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
-    return;
-  }
-  const path = `playerProfiles/${uid}`;
-  const ref = doc(db, 'playerProfiles', uid);
-
+): SavedProfilePayload {
   const buildingLevels: Record<string, number> = {};
   for (const [k, b] of Object.entries(empire.buildings)) {
     buildingLevels[k] = Math.max(1, Math.min(25, Math.floor(b.level)));
   }
+  const buildingLayout = sanitizeBuildingLayout(empire.buildingLayout);
   const researchLevels: Record<string, number> = {};
   for (const [k, lvl] of Object.entries(empire.research)) {
     researchLevels[k] = Math.max(0, Math.min(10, Math.floor(lvl)));
@@ -267,12 +308,14 @@ export async function saveEmpireProfileToFirestore(
     .filter((id) => empire.heroes[id]?.unlocked)
     .slice(0, 9);
 
-  const payload = {
+  return {
     uid,
     displayName: empire.name.slice(0, 30) || 'Sovereign Lord',
     bannerColor: empire.bannerColor.slice(0, 16) || '#D4AF37',
     roomId: roomId.replace(/[^A-Z0-9-]/g, '').slice(0, 24) || 'VALORIA-1',
     empireClass: empire.empireClass,
+    mapX: Math.max(0, Math.min(999, Math.floor(empire.x))),
+    mapY: Math.max(0, Math.min(999, Math.floor(empire.y))),
     keepLevel: Math.max(1, Math.min(25, Math.floor(empire.buildings.keep.level))),
     powerScore: Math.max(0, Math.floor(empire.powerScore)),
     kills: Math.max(0, Math.floor(empire.kills)),
@@ -323,10 +366,37 @@ export async function saveEmpireProfileToFirestore(
       relicLevel: Math.max(0, Math.min(10, Math.floor(empire.forgedGear.relicLevel))),
     },
     buildingLevels,
+    buildingLayout,
     researchLevels,
     unlockedHeroes,
     claimedQuests: empire.claimedQuests.slice(0, 20),
+    dailyQuests: sanitizeDailyQuests(empire.dailyQuests),
   };
+}
+
+export async function loadSavedPlayerProfile(uid: string): Promise<SavedProfilePayload | null> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+  const path = `playerProfiles/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'playerProfiles', uid));
+    if (!snap.exists()) return null;
+    return hydrateProfileDoc(uid, snap.data());
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveEmpireProfileToFirestore(
+  uid: string,
+  roomId: string,
+  empire: Empire
+): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
+    return;
+  }
+  const path = `playerProfiles/${uid}`;
+  const ref = doc(db, 'playerProfiles', uid);
+  const payload = empireToSavedProfile(uid, roomId, empire);
 
   try {
     const existing = await getDoc(ref);

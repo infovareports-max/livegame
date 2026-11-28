@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getFreshIdToken } from '../lib/firebase';
+import {
+  empireToSavedProfile,
+  getFreshIdToken,
+  loadSavedPlayerProfile,
+} from '../lib/firebase';
 import type {
   BuildingId,
   ClientWsMessage,
@@ -16,6 +20,7 @@ import type {
   TechId,
   TroopBag,
   TroopType,
+  VictoryCelebration,
   WallTrapBag,
 } from '../shared/gameTypes';
 import { soundFx } from '../utils/soundFx';
@@ -45,11 +50,27 @@ export function useGameSocket() {
     claimAdminCitadel?: boolean;
   } | null>(null);
 
+  const latestSavedProfileRef = useRef<SavedProfilePayload | null>(null);
+
   const [connected, setConnected] = useState(false);
   const [joined, setJoined] = useState(false);
   const [playerEmpireId, setPlayerEmpireId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<RealmSnapshot | null>(null);
   const [toasts, setToasts] = useState<GameToast[]>([]);
+  const [activeCelebration, setActiveCelebration] = useState<VictoryCelebration | null>(null);
+
+  useEffect(() => {
+    const uid = joinParamsRef.current?.firebaseUid;
+    if (!uid || !snapshot || !playerEmpireId) return;
+    const emp = snapshot.empires.find((e) => e.id === playerEmpireId);
+    if (emp) {
+      latestSavedProfileRef.current = empireToSavedProfile(uid, snapshot.roomId, emp);
+    }
+  }, [snapshot, playerEmpireId]);
+
+  const dismissCelebration = useCallback(() => {
+    setActiveCelebration(null);
+  }, []);
 
   const pushToast = useCallback((toast: Omit<GameToast, 'id'>) => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -95,15 +116,26 @@ export function useGameSocket() {
     ws.onopen = async () => {
       setConnected(true);
       if (joinParamsRef.current) {
+        const params = joinParamsRef.current;
         const freshToken = await getFreshIdToken().catch(() => null);
         if (!freshToken || ws.readyState !== WebSocket.OPEN) return;
+
+        // Ensure reconnect after Render restart restores saved progress instead of wiping to Lv.1
+        let savedForReconnect = latestSavedProfileRef.current ?? undefined;
+        if (!savedForReconnect && params.firebaseUid) {
+          const fromCloud = await loadSavedPlayerProfile(params.firebaseUid).catch(() => null);
+          if (fromCloud) savedForReconnect = fromCloud;
+        }
+        if (ws.readyState !== WebSocket.OPEN) return;
+
         ws.send(
           JSON.stringify({
             type: 'room:join',
             payload: {
-              ...joinParamsRef.current,
+              ...params,
               idToken: freshToken,
               sessionToken: sessionTokenRef.current ?? undefined,
+              savedProfile: savedForReconnect,
             },
           } satisfies ClientWsMessage)
         );
@@ -122,7 +154,14 @@ export function useGameSocket() {
         } else if (msg.type === 'realm:sync') {
           setSnapshot(msg.payload);
         } else if (msg.type === 'game:event') {
-          pushToast(msg.payload);
+          pushToast({
+            kind: msg.payload.kind,
+            title: msg.payload.title,
+            detail: msg.payload.detail,
+          });
+          if (msg.payload.celebration) {
+            setActiveCelebration(msg.payload.celebration);
+          }
           if (msg.payload.kind === 'victory') soundFx.playVictory();
           else if (msg.payload.kind === 'battle') soundFx.playWarHorn();
           else if (msg.payload.kind === 'info') soundFx.playBuildHammer();
@@ -157,6 +196,9 @@ export function useGameSocket() {
       bannerColor: string,
       opts: JoinRealmOptions
     ) => {
+      if (opts.savedProfile) {
+        latestSavedProfileRef.current = opts.savedProfile;
+      }
       joinParamsRef.current = {
         roomId,
         playerName,
@@ -184,8 +226,10 @@ export function useGameSocket() {
   const leaveRealmToLobby = useCallback(() => {
     sessionTokenRef.current = null;
     joinParamsRef.current = null;
+    latestSavedProfileRef.current = null;
     setJoined(false);
     setPlayerEmpireId(null);
+    setActiveCelebration(null);
   }, []);
 
   const actions = {
@@ -196,6 +240,14 @@ export function useGameSocket() {
     instantFinishBuilding: (buildingId: BuildingId, useSpeedup?: boolean) => {
       soundFx.playClick();
       sendRaw({ type: 'building:instant', payload: { buildingId, useSpeedup } });
+    },
+    moveBuilding: (buildingId: BuildingId, gx: number, gy: number) => {
+      soundFx.playBuildHammer();
+      sendRaw({ type: 'building:move', payload: { buildingId, gx, gy } });
+    },
+    resetBuildingLayout: () => {
+      soundFx.playClick();
+      sendRaw({ type: 'building:reset_layout', payload: {} });
     },
     trainTroops: (troopType: TroopType, count: number) => {
       soundFx.playClick();
@@ -294,6 +346,10 @@ export function useGameSocket() {
       soundFx.playVictory();
       sendRaw({ type: 'quest:claim', payload: { questId } });
     },
+    claimDailyQuest: (questId: string) => {
+      soundFx.playVictory();
+      sendRaw({ type: 'quest:claim_daily', payload: { questId } });
+    },
     dispatchMarch: (payload: {
       targetX: number;
       targetY: number;
@@ -352,6 +408,8 @@ export function useGameSocket() {
     playerEmpireId,
     snapshot,
     toasts,
+    activeCelebration,
+    dismissCelebration,
     dismissToast,
     joinRealm,
     leaveRealmToLobby,

@@ -10,7 +10,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
 import { AiAdvisorModal } from './components/AiAdvisorModal';
 import { AllianceView } from './components/AllianceView';
@@ -20,10 +20,12 @@ import { ImperialStoreModal } from './components/ImperialStoreModal';
 import { LegionsView } from './components/LegionsView';
 import { LiveBattleDrawer } from './components/LiveBattleDrawer';
 import { LobbyModal } from './components/LobbyModal';
+import { QuestsPanelModal } from './components/QuestsPanelModal';
 import { ReportsView } from './components/ReportsView';
 import { ResourceRibbon } from './components/ResourceRibbon';
 import { GameViewTab, TopCommandBar } from './components/TopCommandBar';
 import { TradeCenterView } from './components/TradeCenterView';
+import { VictoryBannerOverlay } from './components/VictoryBannerOverlay';
 import { WorldMapCanvas } from './components/WorldMapCanvas';
 import { useGameSocket } from './hooks/useGameSocket';
 import {
@@ -32,6 +34,7 @@ import {
   saveEmpireProfileToFirestore,
   watchAuthState,
 } from './lib/firebase';
+import { totalTroops } from './shared/gameTypes';
 import { soundFx } from './utils/soundFx';
 
 export default function App() {
@@ -42,6 +45,8 @@ export default function App() {
     snapshot,
     toasts,
     dismissToast,
+    activeCelebration,
+    dismissCelebration,
     joinRealm,
     leaveRealmToLobby,
     actions,
@@ -53,6 +58,8 @@ export default function App() {
   const [selectedBattleId, setSelectedBattleId] = useState<string | null>(null);
   const [aiAdvisorOpen, setAiAdvisorOpen] = useState(false);
   const [storeOpen, setStoreOpen] = useState(false);
+  const [questsOpen, setQuestsOpen] = useState(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'synced' | 'saving' | 'error'>('synced');
 
   const [authUser, setAuthUser] = useState<User | null>(null);
 
@@ -95,7 +102,8 @@ export default function App() {
     empire: NonNullable<typeof playerEmpire>;
   } | null>(null);
 
-  if (authUser && snapshot && playerEmpire && !playerEmpire.isAdminEmpire) {
+  // Save BOTH regular players AND Admin Citadel to Firestore so restarts never wipe any progress
+  if (authUser && snapshot && playerEmpire) {
     latestSyncStateRef.current = {
       uid: authUser.uid,
       roomId: snapshot.roomId,
@@ -105,33 +113,76 @@ export default function App() {
     latestSyncStateRef.current = null;
   }
 
-  // Save initial profile immediately on join and sync every 15 seconds while signed in
+  const flushCloudSave = useCallback(async () => {
+    const cur = latestSyncStateRef.current;
+    if (!cur) return;
+    setCloudSyncStatus('saving');
+    try {
+      await saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire);
+      setCloudSyncStatus('synced');
+    } catch {
+      setCloudSyncStatus('error');
+    }
+  }, []);
+
+  // Save immediately on join, periodically every 15s, and on pagehide / tab hide
   useEffect(() => {
     if (!authUser || !joined || !snapshot || !playerEmpire) return;
-    if (!playerEmpire.isAdminEmpire) {
-      void saveEmpireProfileToFirestore(authUser.uid, snapshot.roomId, playerEmpire).catch(() => {
-        // Non-fatal initial cloud save
-      });
-    }
+    void flushCloudSave();
 
     const timer = setInterval(() => {
-      const cur = latestSyncStateRef.current;
-      if (cur) {
-        void saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire).catch(() => {
-          // Non-fatal background sync error
-        });
-      }
+      void flushCloudSave();
     }, 15000);
-    return () => {
-      const cur = latestSyncStateRef.current;
-      if (cur) {
-        void saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire).catch(() => {
-          // Ignore unmount flush failure
-        });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushCloudSave();
       }
-      clearInterval(timer);
     };
-  }, [authUser, joined, snapshot?.roomId, playerEmpire?.id]);
+    const onPageHide = () => {
+      void flushCloudSave();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+
+    return () => {
+      void flushCloudSave();
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [authUser, joined, snapshot?.roomId, playerEmpire?.id, flushCloudSave]);
+
+  // Debounced immediate cloud save when key progression mutates
+  const progressionFingerprint = playerEmpire
+    ? [
+        playerEmpire.powerScore,
+        playerEmpire.buildings.keep.level,
+        Math.floor(playerEmpire.diamonds),
+        playerEmpire.scrolls,
+        playerEmpire.crystals,
+        playerEmpire.shieldUntil,
+        playerEmpire.x,
+        playerEmpire.y,
+        totalTroops(playerEmpire.troops),
+        playerEmpire.claimedQuests.length,
+        playerEmpire.dailyQuests?.upgradesCompleted ?? 0,
+        playerEmpire.dailyQuests?.troopsTrained ?? 0,
+        playerEmpire.dailyQuests?.marchesSent ?? 0,
+        playerEmpire.dailyQuests?.tradeActions ?? 0,
+        playerEmpire.dailyQuests?.bossOrPvpBattles ?? 0,
+        playerEmpire.dailyQuests?.claimedIds.length ?? 0,
+        JSON.stringify(playerEmpire.buildingLayout),
+      ].join(':')
+    : '';
+
+  useEffect(() => {
+    if (!authUser || !joined || !playerEmpire || !progressionFingerprint) return;
+    const t = setTimeout(() => {
+      void flushCloudSave();
+    }, 1200);
+    return () => clearTimeout(t);
+  }, [authUser, joined, playerEmpire?.id, progressionFingerprint, flushCloudSave]);
 
   const handleClaimAdminCitadel = async (targetRoomId: string) => {
     if (!authUser || !isAdminUser) return;
@@ -213,10 +264,7 @@ export default function App() {
         onOpenLiveBattles={() => setBattleModalOpen(true)}
         onOpenAiAdvisor={() => setAiAdvisorOpen(true)}
         onReturnLobby={() => {
-          const cur = latestSyncStateRef.current;
-          if (cur) {
-            void saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire).catch(() => {});
-          }
+          void flushCloudSave();
           leaveRealmToLobby();
         }}
       />
@@ -228,6 +276,7 @@ export default function App() {
         maxMarches={maxMarches}
         muted={muted}
         syncedEmail={authUser?.email ?? null}
+        cloudSyncStatus={cloudSyncStatus}
         onToggleMute={handleToggleMute}
         onOpenStore={() => setStoreOpen(true)}
       />
@@ -238,6 +287,8 @@ export default function App() {
             empire={playerEmpire}
             onUpgradeBuilding={actions.upgradeBuilding}
             onInstantFinish={actions.instantFinishBuilding}
+            onMoveBuilding={actions.moveBuilding}
+            onResetBuildingLayout={actions.resetBuildingLayout}
             onTrainTroops={actions.trainTroops}
             onResearchTech={actions.researchTech}
             onEmpowerDragon={actions.empowerDragon}
@@ -245,7 +296,6 @@ export default function App() {
             onActivateDragonShout={actions.activateDragonShout}
             onTavernSummon={actions.tavernSummon}
             onChooseClass={actions.chooseClass}
-            onClaimQuest={actions.claimQuest}
             onToggleAutoPilot={actions.toggleAutoPilot}
             onHealWounded={actions.healWoundedTroops}
             onBuildWallTraps={actions.buildWallTraps}
@@ -253,6 +303,7 @@ export default function App() {
             onOpenStore={() => setStoreOpen(true)}
             onOpenTradeCenter={() => setActiveTab('trade')}
             onOpenAiAdvisor={() => setAiAdvisorOpen(true)}
+            onOpenQuests={() => setQuestsOpen(true)}
             onGoToMap={() => setActiveTab('map')}
           />
         )}
@@ -271,6 +322,7 @@ export default function App() {
             onTeleport={actions.teleportEmpire}
             onActivateShield={actions.activateShield}
             onOpenTradeCenter={() => setActiveTab('trade')}
+            celebrationTrigger={activeCelebration}
           />
         )}
 
@@ -374,6 +426,15 @@ export default function App() {
         />
       )}
 
+      {questsOpen && (
+        <QuestsPanelModal
+          empire={playerEmpire}
+          onClaimDailyQuest={actions.claimDailyQuest}
+          onClaimQuest={actions.claimQuest}
+          onClose={() => setQuestsOpen(false)}
+        />
+      )}
+
       {aiAdvisorOpen && (
         <AiAdvisorModal
           authUser={authUser}
@@ -395,6 +456,11 @@ export default function App() {
           onClose={() => setBattleModalOpen(false)}
         />
       )}
+
+      <VictoryBannerOverlay
+        celebration={activeCelebration}
+        onDismiss={dismissCelebration}
+      />
 
       {/* Toast Feed */}
       {toasts.length > 0 && (

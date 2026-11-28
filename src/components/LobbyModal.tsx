@@ -10,7 +10,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { JoinRealmOptions } from '../hooks/useGameSocket';
 import {
   getFreshIdToken,
@@ -46,6 +46,7 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [savedProfile, setSavedProfile] = useState<SavedProfilePayload | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [entering, setEntering] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -75,40 +76,40 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
     };
   }, []);
 
+  const loadProfileForUser = useCallback(async (user: User) => {
+    setProfileLoading(true);
+    setProfileError(null);
+    try {
+      const profile = await loadSavedPlayerProfile(user.uid);
+      if (profile) {
+        setSavedProfile(profile);
+        setPlayerName(profile.displayName);
+        setRoomId(profile.roomId || 'VALORIA-1');
+        setBannerColor(profile.bannerColor || BANNER_COLORS[0].hex);
+      } else {
+        setSavedProfile(null);
+        if (isAdminEmail(user.email)) {
+          setPlayerName('Sovereign Citadel');
+        } else if (user.displayName) {
+          setPlayerName(user.displayName.slice(0, 22));
+        }
+      }
+    } catch {
+      setProfileError('Failed to fetch cloud empire save. Retry before entering so progress is never overwritten.');
+    } finally {
+      setProfileLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    let active = true;
     if (!authUser) {
       setSavedProfile(null);
       setProfileLoading(false);
+      setProfileError(null);
       return;
     }
-    const fetchProfile = async () => {
-      setProfileLoading(true);
-      try {
-        const profile = await loadSavedPlayerProfile(authUser.uid);
-        if (!active) return;
-        if (profile) {
-          setSavedProfile(profile);
-          setPlayerName(profile.displayName);
-          setRoomId(profile.roomId || 'VALORIA-1');
-          setBannerColor(profile.bannerColor || BANNER_COLORS[0].hex);
-        } else {
-          setSavedProfile(null);
-          if (authUser.displayName) {
-            setPlayerName(authUser.displayName.slice(0, 22));
-          }
-        }
-      } catch {
-        if (active) setSavedProfile(null);
-      } finally {
-        if (active) setProfileLoading(false);
-      }
-    };
-    void fetchProfile();
-    return () => {
-      active = false;
-    };
-  }, [authUser]);
+    void loadProfileForUser(authUser);
+  }, [authUser, loadProfileForUser]);
 
   const handleGoogleAuth = async () => {
     setAuthError(null);
@@ -124,13 +125,13 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
 
   const handleSignOut = async () => {
     setAuthError(null);
+    setProfileError(null);
     await signOutGoogle();
     setSavedProfile(null);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!connected || !authUser || !isVerifiedUser) return;
+  const enterRealm = async (claimAdminCitadel = false) => {
+    if (!connected || !authUser || !isVerifiedUser || profileLoading || profileError) return;
     setAuthError(null);
     setEntering(true);
     try {
@@ -141,12 +142,13 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
       }
       onJoinRealm(
         roomId.trim() || 'VALORIA-1',
-        playerName.trim() || 'Sovereign Lord',
+        playerName.trim() || (claimAdminCitadel ? 'Sovereign Citadel' : 'Sovereign Lord'),
         bannerColor,
         {
           idToken,
           firebaseUid: authUser.uid,
           savedProfile: savedProfile ?? undefined,
+          claimAdminCitadel: claimAdminCitadel && isVerifiedAdmin,
         }
       );
     } catch {
@@ -154,6 +156,11 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
     } finally {
       setEntering(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await enterRealm(isVerifiedAdmin);
   };
 
   return (
@@ -236,6 +243,17 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
                     <div className="pt-2 border-t border-white/10 flex items-center gap-2 text-[11px] text-[#989EA9]">
                       <Loader2 className="w-3 h-3 animate-spin" />
                       Loading saved cloud Citadel...
+                    </div>
+                  ) : profileError ? (
+                    <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-2 text-[11px] text-[#FCA5A5]">
+                      <span>{profileError}</span>
+                      <button
+                        type="button"
+                        onClick={() => authUser && void loadProfileForUser(authUser)}
+                        className="px-2.5 py-1 rounded bg-[#151A24] border border-white/15 text-[#ECE6D8] hover:border-[#D4AF37] shrink-0 cursor-pointer"
+                      >
+                        Retry
+                      </button>
                     </div>
                   ) : savedProfile ? (
                     <div className="pt-2 border-t border-white/10 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#989EA9]">
@@ -413,16 +431,22 @@ export function LobbyModal({ connected, authUser, onJoinRealm }: LobbyModalProps
 
                 <button
                   type="submit"
-                  disabled={!connected || entering}
+                  disabled={!connected || entering || profileLoading || Boolean(profileError)}
                   className="w-full py-3 px-6 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] disabled:opacity-50 text-[#0B0D12] font-semibold text-sm transition-colors whitespace-nowrap cursor-pointer"
                 >
                   {!connected
                     ? 'Connecting to Server...'
-                    : entering
-                      ? 'Entering Realm...'
-                      : savedProfile
-                        ? 'Resume Saved Empire'
-                        : 'Create Citadel & Enter Realm'}
+                    : profileLoading
+                      ? 'Loading Cloud Save...'
+                      : entering
+                        ? 'Entering Realm...'
+                        : isVerifiedAdmin
+                          ? savedProfile
+                            ? 'Resume Saved Admin Citadel'
+                            : 'Enter as Admin Citadel'
+                          : savedProfile
+                            ? 'Resume Saved Empire'
+                            : 'Create Citadel & Enter Realm'}
                 </button>
               </form>
             ) : (

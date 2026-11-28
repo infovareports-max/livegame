@@ -104,25 +104,46 @@ service cloud.firestore {
         && m.relicLevel is int && m.relicLevel >= 0 && m.relicLevel <= 10;
     }
 
+    function isValidDailyQuestsMap(m) {
+      return m is map
+        && m.keys().hasAll([
+          'dateKey', 'upgradesCompleted', 'troopsTrained', 'marchesSent',
+          'resourcesGathered', 'bossOrPvpBattles', 'tradeActions', 'claimedIds'
+        ])
+        && m.keys().hasOnly([
+          'dateKey', 'upgradesCompleted', 'troopsTrained', 'marchesSent',
+          'resourcesGathered', 'bossOrPvpBattles', 'tradeActions', 'claimedIds'
+        ])
+        && m.dateKey is string && m.dateKey.size() >= 8 && m.dateKey.size() <= 16
+        && m.upgradesCompleted is int && m.upgradesCompleted >= 0
+        && m.troopsTrained is int && m.troopsTrained >= 0
+        && m.marchesSent is int && m.marchesSent >= 0
+        && m.resourcesGathered is int && m.resourcesGathered >= 0
+        && m.bossOrPvpBattles is int && m.bossOrPvpBattles >= 0
+        && m.tradeActions is int && m.tradeActions >= 0
+        && m.claimedIds is list && m.claimedIds.size() <= 10
+        && (m.claimedIds.size() == 0 || m.claimedIds[0] is string);
+    }
+
     function isValidPlayerProfile(data, userId) {
       return data.keys().hasAll([
           'uid', 'displayName', 'bannerColor', 'roomId', 'empireClass',
-          'keepLevel', 'powerScore', 'kills',
+          'mapX', 'mapY', 'keepLevel', 'powerScore', 'kills',
           'diamonds', 'starterDiamondsGranted', 'shieldUntil',
           'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
           'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
           'wallTraps', 'inventory', 'forgedGear',
-          'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
+          'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes', 'claimedQuests', 'dailyQuests',
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'uid', 'displayName', 'bannerColor', 'roomId', 'empireClass',
-          'keepLevel', 'powerScore', 'kills',
+          'mapX', 'mapY', 'keepLevel', 'powerScore', 'kills',
           'diamonds', 'starterDiamondsGranted', 'shieldUntil',
           'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
           'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
           'wallTraps', 'inventory', 'forgedGear',
-          'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
+          'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes', 'claimedQuests', 'dailyQuests',
           'createdAt', 'updatedAt'
         ])
         && data.uid is string
@@ -132,6 +153,8 @@ service cloud.firestore {
         && data.bannerColor is string && data.bannerColor.size() >= 4 && data.bannerColor.size() <= 16
         && data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 24 && data.roomId.matches('^[A-Z0-9\\-]+$')
         && data.empireClass is string && data.empireClass in ['none', 'farmer', 'raider', 'trader']
+        && data.mapX is int && data.mapX >= 0 && data.mapX < 1000
+        && data.mapY is int && data.mapY >= 0 && data.mapY < 1000
         && data.keepLevel is int && data.keepLevel >= 1 && data.keepLevel <= 25
         && data.powerScore is int && data.powerScore >= 0
         && data.kills is int && data.kills >= 0
@@ -153,11 +176,13 @@ service cloud.firestore {
         && isValidInventoryMap(data.inventory)
         && isValidForgedGearMap(data.forgedGear)
         && data.buildingLevels is map && data.buildingLevels.size() <= 20
+        && data.buildingLayout is map && data.buildingLayout.size() <= 20
         && data.researchLevels is map && data.researchLevels.size() <= 12
         && data.unlockedHeroes is list && data.unlockedHeroes.size() <= 9
         && (data.unlockedHeroes.size() == 0 || data.unlockedHeroes[0] is string)
         && data.claimedQuests is list && data.claimedQuests.size() <= 20
         && (data.claimedQuests.size() == 0 || data.claimedQuests[0] is string)
+        && isValidDailyQuestsMap(data.dailyQuests)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -243,12 +268,12 @@ service cloud.firestore {
             isOwner(userId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'bannerColor', 'roomId', 'empireClass',
-              'keepLevel', 'powerScore', 'kills',
+              'mapX', 'mapY', 'keepLevel', 'powerScore', 'kills',
               'diamonds', 'starterDiamondsGranted', 'shieldUntil',
               'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
               'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
               'wallTraps', 'inventory', 'forgedGear',
-              'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
+              'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes', 'claimedQuests', 'dailyQuests',
               'updatedAt'
             ])
           )

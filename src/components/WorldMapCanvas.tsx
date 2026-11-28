@@ -37,6 +37,7 @@ import {
   THRONE_COORD,
   totalTroops,
   TroopBag,
+  VictoryCelebration,
   WorldBoss,
 } from '../shared/gameTypes';
 import { MarchComposerModal } from './MarchComposerModal';
@@ -49,6 +50,7 @@ import {
 } from './world3d/threeMaterials';
 import {
   animateDragonWings,
+  animateMarchItem,
   CastleVisualHandle,
   createCastleGroup,
   createDragonModel,
@@ -96,6 +98,7 @@ interface WorldMapCanvasProps {
   onTeleport: (payload: { mode: 'targeted' | 'random'; targetX?: number; targetY?: number }) => void;
   onActivateShield: (duration: '8h' | '24h', useInventory: boolean) => void;
   onOpenTradeCenter: () => void;
+  celebrationTrigger?: VictoryCelebration | null;
 }
 
 function makePlainsTile(x: number, y: number): MapTile {
@@ -123,6 +126,7 @@ export function WorldMapCanvas({
   onTeleport,
   onActivateShield,
   onOpenTradeCenter,
+  celebrationTrigger,
 }: WorldMapCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
@@ -180,6 +184,16 @@ export function WorldMapCanvas({
 
   // Three.js Static Scene Bootstrap + Continuous 3D Loop
   const syncSceneEntitiesRef = useRef<(() => void) | null>(null);
+  const spawnVictoryBurstRef = useRef<((x: number, y: number, kind: VictoryCelebration['kind']) => void) | null>(null);
+  const lastCelebrationIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!celebrationTrigger || celebrationTrigger.id === lastCelebrationIdRef.current) return;
+    lastCelebrationIdRef.current = celebrationTrigger.id;
+    const vx = celebrationTrigger.mapX ?? playerEmpireRef.current.x;
+    const vz = celebrationTrigger.mapY ?? playerEmpireRef.current.y;
+    spawnVictoryBurstRef.current?.(vx, vz, celebrationTrigger.kind);
+  }, [celebrationTrigger]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -372,13 +386,37 @@ export function WorldMapCanvas({
     const bossesGroup = new THREE.Group();
     const weatherGroup = new THREE.Group();
     const battlesGroup = new THREE.Group();
-    scene.add(staticStructuresGroup, marchesGroup, bossesGroup, weatherGroup, battlesGroup);
+    const victoryBurstsGroup = new THREE.Group();
+    scene.add(
+      staticStructuresGroup,
+      marchesGroup,
+      bossesGroup,
+      weatherGroup,
+      battlesGroup,
+      victoryBurstsGroup
+    );
 
     const clickableMeshes: THREE.Object3D[] = [];
     const castleHandles: CastleVisualHandle[] = [];
     const throneRings: THREE.Mesh[] = [];
     const activeWyrms: THREE.Group[] = [];
     const stormRings: THREE.Mesh[] = [];
+    const battleClashHandles: Array<{
+      ring: THREE.Mesh;
+      bladeA: THREE.Mesh;
+      bladeB: THREE.Mesh;
+      seed: number;
+    }> = [];
+    const dynamicDisposables: Array<{ dispose: () => void }> = [];
+    const victoryBursts: Array<{
+      group: THREE.Group;
+      ring: THREE.Mesh;
+      ringMat: THREE.MeshBasicMaterial;
+      sparks: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number }>;
+      sparkMat: THREE.MeshBasicMaterial;
+      disposables: Array<{ dispose: () => void }>;
+      startedAt: number;
+    }> = [];
     const marchRenderItems: Array<{
       group: THREE.Group;
       wyrm: THREE.Group | null;
@@ -541,9 +579,13 @@ export function WorldMapCanvas({
       while (bossesGroup.children.length > 0) bossesGroup.remove(bossesGroup.children[0]);
       while (weatherGroup.children.length > 0) weatherGroup.remove(weatherGroup.children[0]);
       while (battlesGroup.children.length > 0) battlesGroup.remove(battlesGroup.children[0]);
+      while (dynamicDisposables.length > 0) {
+        dynamicDisposables.pop()?.dispose();
+      }
       marchRenderItems.length = 0;
       bossVisuals.length = 0;
       stormRings.length = 0;
+      battleClashHandles.length = 0;
 
       // Remove old boss proxies from clickableMeshes then re-append active boss proxies
       for (let i = clickableMeshes.length - 1; i >= 0; i--) {
@@ -574,6 +616,7 @@ export function WorldMapCanvas({
           transparent: true,
           opacity: isMine ? 0.85 : 0.45,
         });
+        dynamicDisposables.push(lineGeo, lineMat);
         const line = new THREE.Line(lineGeo, lineMat);
         marchesGroup.add(line);
 
@@ -626,6 +669,8 @@ export function WorldMapCanvas({
         sprite.scale.set(18, 4.6, 1);
         sprite.position.set(0, 12.2, 0);
         bGroup.add(sprite);
+        if (sprite.material.map) dynamicDisposables.push(sprite.material.map);
+        dynamicDisposables.push(sprite.material);
 
         const hitMesh = new THREE.Mesh(geos.hitBoxCastle, mats.hitProxy);
         hitMesh.scale.set(1.45, 1.8, 1.45);
@@ -662,21 +707,93 @@ export function WorldMapCanvas({
         });
         const ringGeo = new THREE.RingGeometry(wz.radius * 0.72, wz.radius, 40);
         ringGeo.rotateX(-Math.PI / 2);
+        dynamicDisposables.push(ringGeo, stormMat);
         const ring = new THREE.Mesh(ringGeo, stormMat);
         ring.position.set(wz.x, 0.14, wz.y);
         weatherGroup.add(ring);
         stormRings.push(ring);
       }
 
-      // 4. Active Battles Clash Rings
-      for (const battle of snap.battles) {
-        if (battle.resolved) continue;
-        const clashGeo = new THREE.RingGeometry(4.2, 5.4, 28);
+      // 4. Active Battles Clash Rings + Crossed Clash Blades
+      snap.battles.forEach((battle, idx) => {
+        if (battle.resolved) return;
+        const clashGroup = new THREE.Group();
+        clashGroup.position.set(battle.x, 0.2, battle.y);
+
+        const clashGeo = new THREE.RingGeometry(4.0, 5.2, 28);
         clashGeo.rotateX(-Math.PI / 2);
+        dynamicDisposables.push(clashGeo);
         const clashMesh = new THREE.Mesh(clashGeo, mats.crimsonEmissive);
-        clashMesh.position.set(battle.x, 0.16, battle.y);
-        battlesGroup.add(clashMesh);
+        clashGroup.add(clashMesh);
+
+        const bladeA = new THREE.Mesh(geos.spearShaft, mats.gold);
+        bladeA.scale.set(1.6, 2.2, 1.6);
+        bladeA.position.set(-0.7, 3.6, 0);
+        bladeA.rotation.z = -0.65;
+        clashGroup.add(bladeA);
+
+        const bladeB = new THREE.Mesh(geos.spearShaft, mats.fireEmissive);
+        bladeB.scale.set(1.6, 2.2, 1.6);
+        bladeB.position.set(0.7, 3.6, 0);
+        bladeB.rotation.z = 0.65;
+        clashGroup.add(bladeB);
+
+        battlesGroup.add(clashGroup);
+        battleClashHandles.push({ ring: clashMesh, bladeA, bladeB, seed: idx * 1.4 });
+      });
+    };
+
+    spawnVictoryBurstRef.current = (vx: number, vz: number, kind: VictoryCelebration['kind']) => {
+      const burstGroup = new THREE.Group();
+      burstGroup.position.set(vx, 0.25, vz);
+
+      const accentColor =
+        kind === 'boss' ? 0xf97316 : kind === 'quest' ? 0x10b981 : 0xf0cf65;
+
+      const ringGeo = new THREE.RingGeometry(1.2, 2.3, 36);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: accentColor,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      burstGroup.add(ring);
+
+      const sparkGeo = new THREE.OctahedronGeometry(0.45, 0);
+      const sparkMat = new THREE.MeshBasicMaterial({
+        color: accentColor,
+        transparent: true,
+        opacity: 1,
+      });
+
+      const sparks: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number }> = [];
+      for (let i = 0; i < 16; i++) {
+        const ang = (i / 16) * Math.PI * 2;
+        const speed = 3.5 + (i % 3) * 1.8;
+        const mesh = new THREE.Mesh(sparkGeo, sparkMat);
+        mesh.position.set(Math.cos(ang) * 0.8, 1.5, Math.sin(ang) * 0.8);
+        burstGroup.add(mesh);
+        sparks.push({
+          mesh,
+          vx: Math.cos(ang) * speed,
+          vy: 5.5 + (i % 4) * 1.7,
+          vz: Math.sin(ang) * speed,
+        });
       }
+
+      victoryBurstsGroup.add(burstGroup);
+      victoryBursts.push({
+        group: burstGroup,
+        ring,
+        ringMat,
+        sparks,
+        sparkMat,
+        disposables: [ringGeo, ringMat, sparkGeo, sparkMat],
+        startedAt: performance.now(),
+      });
     };
 
     syncSceneEntitiesRef.current = () => {
@@ -846,8 +963,9 @@ export function WorldMapCanvas({
         ring.rotation.z = elapsed * 0.8;
       }
 
-      // Animate Marches & Caravans
-      for (const m of marchRenderItems) {
+      // Animate Marches & Caravans (Articulated horses, wheels, soldiers, banners & dragons)
+      for (let i = 0; i < marchRenderItems.length; i++) {
+        const m = marchRenderItems[i];
         const dur = Math.max(1000, m.arrivesAt - m.departedAt);
         const p = Math.min(1, Math.max(0, (now - m.departedAt) / dur));
         m.group.position.set(
@@ -855,9 +973,10 @@ export function WorldMapCanvas({
           0,
           m.oz + (m.tz - m.oz) * p
         );
+        animateMarchItem(m.group, elapsed, i * 1.3);
         if (m.wyrm) {
-          m.wyrm.position.y = 4.2 + Math.sin(elapsed * 4) * 0.35;
-          animateDragonWings(m.wyrm, elapsed, 9.0);
+          m.wyrm.position.y = 4.4 + Math.sin(elapsed * 4 + i) * 0.35;
+          animateDragonWings(m.wyrm, elapsed + i, 9.0);
         }
       }
 
@@ -875,6 +994,39 @@ export function WorldMapCanvas({
       // Animate Weather Storm Rings
       for (let i = 0; i < stormRings.length; i++) {
         stormRings[i].rotation.z = elapsed * (i % 2 === 0 ? 0.35 : -0.35);
+      }
+
+      // Animate Active Battle Clashes
+      for (const bc of battleClashHandles) {
+        const pulse = 1 + Math.sin(elapsed * 5.2 + bc.seed) * 0.14;
+        bc.ring.scale.setScalar(pulse);
+        bc.bladeA.rotation.z = -0.65 + Math.sin(elapsed * 9.5 + bc.seed) * 0.28;
+        bc.bladeB.rotation.z = 0.65 - Math.sin(elapsed * 9.5 + bc.seed) * 0.28;
+      }
+
+      // Animate 3D Victory Fireworks / Golden Shockwaves
+      const perfNow = performance.now();
+      for (let i = victoryBursts.length - 1; i >= 0; i--) {
+        const vb = victoryBursts[i];
+        const ageSec = (perfNow - vb.startedAt) / 1000;
+        const duration = 2.6;
+        if (ageSec >= duration) {
+          victoryBurstsGroup.remove(vb.group);
+          for (const d of vb.disposables) d.dispose();
+          victoryBursts.splice(i, 1);
+          continue;
+        }
+        const t = ageSec / duration;
+        vb.ring.scale.setScalar(1 + t * 5.5);
+        vb.ringMat.opacity = Math.max(0, 1 - t);
+        vb.sparkMat.opacity = Math.max(0, 1 - t * 1.1);
+        for (const sp of vb.sparks) {
+          sp.mesh.position.x += sp.vx * delta;
+          sp.mesh.position.y += sp.vy * delta;
+          sp.mesh.position.z += sp.vz * delta;
+          sp.vy -= 4.8 * delta; // gravity arc
+          sp.mesh.rotation.y += delta * 6;
+        }
       }
 
       renderer.render(scene, camera);
@@ -974,6 +1126,10 @@ export function WorldMapCanvas({
       reticleGeo.dispose();
       reticleMat.dispose();
       envTarget.dispose();
+      while (dynamicDisposables.length > 0) dynamicDisposables.pop()?.dispose();
+      for (const vb of victoryBursts) {
+        for (const d of vb.disposables) d.dispose();
+      }
       geos.dispose();
       mats.dispose();
       renderer.dispose();

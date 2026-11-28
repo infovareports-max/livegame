@@ -10,6 +10,12 @@ import {
   BUILDING_CONFIGS,
   BuildingId,
   ChatMessage,
+  CITADEL_GRID_SIZE,
+  CitadelSlotCoord,
+  createDefaultDailyQuests,
+  DAILY_QUESTS,
+  DailyQuestMetricKey,
+  DEFAULT_BUILDING_LAYOUT,
   DragonAspect,
   DragonShoutType,
   EmperorDecree,
@@ -17,6 +23,7 @@ import {
   EmpireClass,
   getBuildingUpgradeCost,
   getBuildingUpgradeSeconds,
+  getDailyDateKey,
   getDragonEmpowerCost,
   getGearCraftCost,
   getHeroUpgradeCost,
@@ -49,6 +56,7 @@ import {
   TROOP_CONFIGS,
   TroopBag,
   TroopType,
+  VictoryCelebration,
   WallTrapBag,
   WorldBoss,
 } from '../src/shared/gameTypes';
@@ -89,7 +97,12 @@ export interface DispatchListener {
   onEmpireEvent: (
     roomId: string,
     empireId: string,
-    event: { kind: 'info' | 'warning' | 'battle' | 'victory'; title: string; detail: string }
+    event: {
+      kind: 'info' | 'warning' | 'battle' | 'victory';
+      title: string;
+      detail: string;
+      celebration?: VictoryCelebration;
+    }
   ) => void;
 }
 
@@ -664,6 +677,11 @@ export class GameEngine {
           siege: 25,
         };
 
+    const buildingLayout = {} as Record<BuildingId, CitadelSlotCoord>;
+    for (const key of BUILDING_KEYS) {
+      buildingLayout[key] = { ...DEFAULT_BUILDING_LAYOUT[key] };
+    }
+
     return {
       id: opts.id,
       name: opts.name,
@@ -691,6 +709,7 @@ export class GameEngine {
       honorPoints: 0,
       bossDamageTotal: 0,
       buildings,
+      buildingLayout,
       research,
       activeResearch: null,
       troops,
@@ -713,6 +732,7 @@ export class GameEngine {
       powerScore: 0,
       kills: 0,
       claimedQuests: [],
+      dailyQuests: createDefaultDailyQuests(getDailyDateKey()),
       lastUpdated: Date.now(),
     };
   }
@@ -817,8 +837,44 @@ export class GameEngine {
         }
       }
     }
+    if (saved.buildingLayout) {
+      for (const key of BUILDING_KEYS) {
+        const slot = saved.buildingLayout[key];
+        if (
+          slot &&
+          typeof slot.gx === 'number' &&
+          typeof slot.gy === 'number' &&
+          Number.isFinite(slot.gx) &&
+          Number.isFinite(slot.gy)
+        ) {
+          emp.buildingLayout[key] = {
+            gx: Math.max(0, Math.min(CITADEL_GRID_SIZE - 1, Math.floor(slot.gx))),
+            gy: Math.max(0, Math.min(CITADEL_GRID_SIZE - 1, Math.floor(slot.gy))),
+          };
+        }
+      }
+    }
     if (Array.isArray(saved.claimedQuests)) {
       emp.claimedQuests = saved.claimedQuests.slice(0, 20);
+    }
+    if (saved.dailyQuests) {
+      const today = getDailyDateKey();
+      if (saved.dailyQuests.dateKey === today) {
+        emp.dailyQuests = {
+          dateKey: today,
+          upgradesCompleted: Math.max(0, Math.floor(Number(saved.dailyQuests.upgradesCompleted || 0))),
+          troopsTrained: Math.max(0, Math.floor(Number(saved.dailyQuests.troopsTrained || 0))),
+          marchesSent: Math.max(0, Math.floor(Number(saved.dailyQuests.marchesSent || 0))),
+          resourcesGathered: Math.max(0, Math.floor(Number(saved.dailyQuests.resourcesGathered || 0))),
+          bossOrPvpBattles: Math.max(0, Math.floor(Number(saved.dailyQuests.bossOrPvpBattles || 0))),
+          tradeActions: Math.max(0, Math.floor(Number(saved.dailyQuests.tradeActions || 0))),
+          claimedIds: Array.isArray(saved.dailyQuests.claimedIds)
+            ? saved.dailyQuests.claimedIds.slice(0, 10)
+            : [],
+        };
+      } else {
+        emp.dailyQuests = createDefaultDailyQuests(today);
+      }
     }
 
     const granted = Boolean(saved.starterDiamondsGranted);
@@ -837,6 +893,32 @@ export class GameEngine {
     emp.dragon.level = Math.max(1, Math.min(15, Math.floor(Number(saved.dragonLevel || 1))));
     emp.dragon.aspect = saved.dragonAspect === 'ice' ? 'ice' : 'fire';
     emp.dragon.name = emp.dragon.aspect === 'ice' ? 'Glacial Frost Wyrm' : 'Obsidian Fire Wyrm';
+  }
+
+  private ensureDailyQuestsCurrent(emp: Empire, now = Date.now()): void {
+    const today = getDailyDateKey(now);
+    if (!emp.dailyQuests || emp.dailyQuests.dateKey !== today) {
+      emp.dailyQuests = createDefaultDailyQuests(today);
+    }
+  }
+
+  private incrementDailyMetric(emp: Empire, key: DailyQuestMetricKey, delta = 1): void {
+    if (emp.isAI || delta <= 0) return;
+    this.ensureDailyQuestsCurrent(emp);
+    emp.dailyQuests[key] = Math.max(0, Math.floor((emp.dailyQuests[key] || 0) + delta));
+  }
+
+  private isCoordinateFreeForCitadel(room: RoomState, x: number, y: number, selfId: string): boolean {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 8 || y < 8 || x >= MAP_SIZE - 8 || y >= MAP_SIZE - 8) {
+      return false;
+    }
+    if (dist(x, y, THRONE_COORD, THRONE_COORD) < 22) return false;
+    const tile = this.getTile(room, x, y);
+    if (tile && tile.ownerEmpireId !== selfId) return false;
+    for (const other of room.empires.values()) {
+      if (other.id !== selfId && dist(x, y, other.x, other.y) < 8) return false;
+    }
+    return true;
   }
 
   public joinRoom(payload: {
@@ -858,11 +940,37 @@ export class GameEngine {
       const adminEmp = room.empires.get('admin_sovereign');
       if (adminEmp) {
         const sessionToken = crypto.randomBytes(24).toString('hex');
+        const wasBoundToUid = Boolean(adminEmp.uid);
         if (payload.firebaseUid) adminEmp.uid = payload.firebaseUid;
+        if (payload.savedProfile && !wasBoundToUid) {
+          this.applySavedProfile(adminEmp, payload.savedProfile);
+          const sx = Math.floor(Number(payload.savedProfile.mapX));
+          const sy = Math.floor(Number(payload.savedProfile.mapY));
+          if (
+            Number.isFinite(sx) &&
+            Number.isFinite(sy) &&
+            (sx !== adminEmp.x || sy !== adminEmp.y) &&
+            this.isCoordinateFreeForCitadel(room, sx, sy, adminEmp.id)
+          ) {
+            room.tiles.delete(tileKey(adminEmp.x, adminEmp.y));
+            adminEmp.x = sx;
+            adminEmp.y = sy;
+          }
+        }
         adminEmp.name = cleanName || adminEmp.name;
         adminEmp.bannerColor = validColor;
-        const tile = this.getTile(room, adminEmp.x, adminEmp.y);
-        if (tile) tile.label = `${adminEmp.name} (Admin)`;
+        this.setTile(room, {
+          x: adminEmp.x,
+          y: adminEmp.y,
+          type: 'CITADEL',
+          label: `${adminEmp.name} (Admin)`,
+          level: adminEmp.buildings.keep.level,
+          ownerEmpireId: adminEmp.id,
+          ownerAllianceId: adminEmp.allianceId,
+          resourceRemaining: 0,
+          garrison: emptyTroops(),
+          buffText: 'Automated Sovereign Admin Citadel',
+        });
         room.sessions.set(sessionToken, adminEmp.id);
         this.recalculateEmpireStats(room, adminEmp);
         return { sessionToken, playerEmpireId: adminEmp.id, room };
@@ -896,8 +1004,16 @@ export class GameEngine {
       }
     }
 
-    const spawn = this.findFreeSpawnCoordinate(room);
+    let spawn = this.findFreeSpawnCoordinate(room);
     const empireId = uid('emp');
+    if (payload.savedProfile) {
+      const sx = Math.floor(Number(payload.savedProfile.mapX));
+      const sy = Math.floor(Number(payload.savedProfile.mapY));
+      if (Number.isFinite(sx) && Number.isFinite(sy) && this.isCoordinateFreeForCitadel(room, sx, sy, empireId)) {
+        spawn = { x: sx, y: sy };
+      }
+    }
+
     const sessionToken = crypto.randomBytes(24).toString('hex');
 
     const empire = this.createEmpireObject({
@@ -1287,6 +1403,7 @@ export class GameEngine {
 
     emp.resources[payload.fromResource] -= amt;
     emp.resources[payload.toResource] += received;
+    this.incrementDailyMetric(emp, 'tradeActions', 1);
     this.recalculateEmpireStats(room, emp);
 
     if (!emp.isAI) {
@@ -1347,6 +1464,7 @@ export class GameEngine {
       createdAt: Date.now(),
     };
     room.tradeOffers.set(offer.id, offer);
+    this.incrementDailyMetric(emp, 'tradeActions', 1);
     return null;
   }
 
@@ -1365,6 +1483,7 @@ export class GameEngine {
     }
 
     room.tradeOffers.delete(offer.id);
+    this.incrementDailyMetric(buyer, 'tradeActions', 1);
 
     // Spawn an animated 3D Trade Caravan carrying the goods back to the buyer
     const now = Date.now();
@@ -1624,6 +1743,41 @@ export class GameEngine {
     deductResources(emp.resources, cost);
     const secs = getBuildingUpgradeSeconds(buildingId, b.level);
     b.upgradingUntil = Date.now() + secs * 1000;
+    this.incrementDailyMetric(emp, 'upgradesCompleted', 1);
+    return null;
+  }
+
+  public moveBuilding(
+    _room: RoomState,
+    emp: Empire,
+    buildingId: BuildingId,
+    rawGx: number,
+    rawGy: number
+  ): string | null {
+    if (!(buildingId in emp.buildings)) return 'Unknown Citadel structure.';
+    const gx = Math.floor(Number(rawGx));
+    const gy = Math.floor(Number(rawGy));
+    if (!Number.isFinite(gx) || !Number.isFinite(gy) || gx < 0 || gy < 0 || gx >= CITADEL_GRID_SIZE || gy >= CITADEL_GRID_SIZE) {
+      return `Placement must stay inside the ${CITADEL_GRID_SIZE}×${CITADEL_GRID_SIZE} Citadel courtyard.`;
+    }
+    const prev = emp.buildingLayout[buildingId] || { ...DEFAULT_BUILDING_LAYOUT[buildingId] };
+    // Swap gracefully if another structure already sits on (gx, gy)
+    for (const otherId of BUILDING_KEYS) {
+      if (otherId === buildingId) continue;
+      const otherPos = emp.buildingLayout[otherId];
+      if (otherPos && otherPos.gx === gx && otherPos.gy === gy) {
+        emp.buildingLayout[otherId] = { gx: prev.gx, gy: prev.gy };
+        break;
+      }
+    }
+    emp.buildingLayout[buildingId] = { gx, gy };
+    return null;
+  }
+
+  public resetBuildingLayout(_room: RoomState, emp: Empire): string | null {
+    for (const key of BUILDING_KEYS) {
+      emp.buildingLayout[key] = { ...DEFAULT_BUILDING_LAYOUT[key] };
+    }
     return null;
   }
 
@@ -1651,6 +1805,22 @@ export class GameEngine {
     if (buildingId === 'keep') {
       emp.wallHp = Math.min(emp.maxWallHp + 600, emp.wallHp + 600);
       emp.scrolls += 1;
+      if (!emp.isAI) {
+        this.listener.onEmpireEvent(room.roomId, emp.id, {
+          kind: 'victory',
+          title: `Castle Keep Reached Lv.${b.level}!`,
+          detail: 'Citadel fortifications strengthened and +1 Tavern Scroll awarded.',
+          celebration: {
+            id: uid('cel'),
+            kind: 'upgrade',
+            title: `CITADEL KEEP LV.${b.level}`,
+            subtitle: `${emp.name}'s bastion towers higher over the realm`,
+            rewardsText: '+600 Max Wall HP · +1 Tavern Scroll',
+            mapX: emp.x,
+            mapY: emp.y,
+          },
+        });
+      }
     }
     this.recalculateEmpireStats(room, emp);
     return null;
@@ -1676,6 +1846,7 @@ export class GameEngine {
 
     deductResources(emp.resources, cost);
     emp.troops[troopType] += count;
+    this.incrementDailyMetric(emp, 'troopsTrained', count);
     this.recalculateEmpireStats(room, emp);
     return null;
   }
@@ -1740,6 +1911,13 @@ export class GameEngine {
           kind: 'victory',
           title: 'Hero Recruited at The Tavern!',
           detail: `${cfg.name} (${cfg.rarity}) pledged loyalty to your Citadel!`,
+          celebration: {
+            id: uid('cel'),
+            kind: 'hero',
+            title: `${cfg.name.toUpperCase()} SUMMONED`,
+            subtitle: `${cfg.rarity} Commander · ${cfg.title}`,
+            rewardsText: cfg.passiveBonus,
+          },
         });
       }
     } else {
@@ -1797,6 +1975,20 @@ export class GameEngine {
     emp.dragon.level += 1;
     emp.dragon.breathCharge = 100;
     this.recalculateEmpireStats(room, emp);
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'victory',
+        title: `War Dragon Ascended to Tier ${emp.dragon.level}`,
+        detail: `${emp.dragon.name} roars across the Citadel ramparts!`,
+        celebration: {
+          id: uid('cel'),
+          kind: 'upgrade',
+          title: `WYRM TIER ${emp.dragon.level} AWAKENED`,
+          subtitle: emp.dragon.name,
+          rewardsText: '+340 Dragon Power · Full Wyrm Breath Charged',
+        },
+      });
+    }
     return null;
   }
 
@@ -1866,6 +2058,51 @@ export class GameEngine {
         kind: 'victory',
         title: `Quest Complete: ${quest.title}`,
         detail: `Claimed ${quest.rewardText}`,
+        celebration: {
+          id: uid('cel'),
+          kind: 'quest',
+          title: 'SOVEREIGN QUEST COMPLETE',
+          subtitle: quest.title,
+          rewardsText: quest.rewardText,
+        },
+      });
+    }
+    return null;
+  }
+
+  public claimDailyQuest(room: RoomState, emp: Empire, questId: string): string | null {
+    this.ensureDailyQuestsCurrent(emp);
+    if (emp.dailyQuests.claimedIds.includes(questId)) {
+      return 'Daily quest reward already claimed today.';
+    }
+    const def = DAILY_QUESTS.find((q) => q.id === questId);
+    if (!def) return 'Unknown daily quest.';
+
+    const currentProgress = Number(emp.dailyQuests[def.metric] || 0);
+    if (currentProgress < def.target) {
+      return `Progress ${currentProgress}/${def.target} — complete the objective first.`;
+    }
+
+    emp.dailyQuests.claimedIds.push(questId);
+    emp.diamonds += def.diamonds;
+    emp.scrolls += def.scrolls;
+    emp.crystals += def.crystals;
+    emp.medals += def.medals;
+    emp.resources.gold += def.gold;
+    this.recalculateEmpireStats(room, emp);
+
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'victory',
+        title: `Daily Quest Claimed: ${def.title}`,
+        detail: `Claimed ${def.rewardText}`,
+        celebration: {
+          id: uid('cel'),
+          kind: 'quest',
+          title: 'DAILY BOUNTY CLAIMED',
+          subtitle: def.title,
+          rewardsText: def.rewardText,
+        },
       });
     }
     return null;
@@ -2013,6 +2250,7 @@ export class GameEngine {
     };
 
     room.marches.set(march.id, march);
+    this.incrementDailyMetric(emp, 'marchesSent', 1);
     return null;
   }
 
@@ -2438,9 +2676,21 @@ export class GameEngine {
           }
           if (!emp.isAI) {
             this.listener.onEmpireEvent(room.roomId, emp.id, {
-              kind: 'info',
-              title: 'Construction Complete',
+              kind: b.id === 'keep' ? 'victory' : 'info',
+              title: b.id === 'keep' ? `Castle Keep Reached Lv.${b.level}!` : 'Construction Complete',
               detail: `${BUILDING_CONFIGS[b.id].name} reached Level ${b.level}.`,
+              celebration:
+                b.id === 'keep'
+                  ? {
+                      id: uid('cel'),
+                      kind: 'upgrade',
+                      title: `CITADEL KEEP LV.${b.level}`,
+                      subtitle: `${emp.name}'s bastion expands`,
+                      rewardsText: '+600 Max Wall HP · +1 Scroll · +10 Crystals',
+                      mapX: emp.x,
+                      mapY: emp.y,
+                    }
+                  : undefined,
             });
           }
         }
@@ -2610,6 +2860,7 @@ export class GameEngine {
     boss.hp = Math.max(0, boss.hp - dmg);
     emp.bossDamageTotal += dmg;
     emp.honorPoints += Math.max(5, Math.round(dmg / 80));
+    this.incrementDailyMetric(emp, 'bossOrPvpBattles', 1);
 
     // Boss counter-wounds ~12% of legion into hospital
     for (const k of TROOP_KEYS) {
@@ -2643,6 +2894,15 @@ export class GameEngine {
           kind: 'victory',
           title: `Slain: ${boss.name}!`,
           detail: `Looted +${boss.rewardDiamonds} Diamonds, +${boss.rewardRelicShards} Relic Shards, and +25 Crystals!`,
+          celebration: {
+            id: uid('cel'),
+            kind: 'boss',
+            title: 'WORLD BOSS SLAIN',
+            subtitle: `${boss.name} fell before your legion`,
+            rewardsText: `+${boss.rewardDiamonds} Diamonds · +${boss.rewardRelicShards} Relic Shards · +25 Crystals`,
+            mapX: boss.x,
+            mapY: boss.y,
+          },
         });
       }
 
@@ -2732,6 +2992,7 @@ export class GameEngine {
       const gatherMult = (1 + (emp.research.logistics ?? 0) * 0.1) * classMult;
       const harvest = Math.min(tile.resourceRemaining, Math.round(carryCap * gatherMult));
       tile.resourceRemaining -= harvest;
+      this.incrementDailyMetric(emp, 'resourcesGathered', harvest);
 
       if (tile.type === 'FARM_NODE') march.cargo.food += harvest;
       if (tile.type === 'TIMBER_NODE') march.cargo.timber += harvest;
@@ -2930,6 +3191,7 @@ export class GameEngine {
 
     room.battles.set(battle.id, battle);
     room.marches.delete(march.id);
+    this.incrementDailyMetric(attackerEmp, 'bossOrPvpBattles', 1);
     if (march.heroId && attackerEmp.heroes[march.heroId]?.assignedMarchId === march.id) {
       attackerEmp.heroes[march.heroId].assignedMarchId = null;
     }
@@ -3189,10 +3451,24 @@ export class GameEngine {
     if (room.reports.length > 40) room.reports.shift();
 
     if (atkEmp && !atkEmp.isAI) {
+      const totalLoot = Math.round(loot.food + loot.timber + loot.iron + loot.gold);
       this.listener.onEmpireEvent(room.roomId, atkEmp.id, {
         kind: attackerWon ? 'victory' : 'warning',
         title: attackerWon ? 'Battle Victory' : 'Legion Defeated',
         detail: report.summary,
+        celebration: attackerWon
+          ? {
+              id: uid('cel'),
+              kind: 'battle',
+              title: territoryCaptured ? 'TERRITORY CONQUERED' : 'GLORIOUS VICTORY',
+              subtitle: report.summary,
+              rewardsText: territoryCaptured
+                ? '+1 Scroll · +8 Crystals · Territory Banner Raised'
+                : `+${totalLoot.toLocaleString()} Loot · +8 Crystals · +5 Medals`,
+              mapX: battle.x,
+              mapY: battle.y,
+            }
+          : undefined,
       });
     }
     if (defEmp && !defEmp.isAI) {
@@ -3200,6 +3476,17 @@ export class GameEngine {
         kind: !attackerWon ? 'victory' : 'warning',
         title: !attackerWon ? 'Citadel Defended' : 'Walls Breached',
         detail: report.summary,
+        celebration: !attackerWon
+          ? {
+              id: uid('cel'),
+              kind: 'battle',
+              title: 'CITADEL DEFENSE HELD',
+              subtitle: report.summary,
+              rewardsText: `+${Math.max(8, Math.round(totalTroops(atkLosses) * 0.25))} Honor Points`,
+              mapX: battle.x,
+              mapY: battle.y,
+            }
+          : undefined,
       });
     }
 
@@ -3654,5 +3941,125 @@ export class GameEngine {
       nearbyRivals,
       activeBattles: Array.from(room.battles.values()).filter((b) => !b.resolved).length,
     });
+  }
+
+  // ==========================================================================
+  // World State Snapshot Export / Import (Survives Warm & Disk-Backed Restarts)
+  // ==========================================================================
+
+  public exportWorldState(): Record<string, unknown> {
+    const roomsOut: Array<Record<string, unknown>> = [];
+    for (const room of this.rooms.values()) {
+      // Return active march troops cleanly in serialized copy without disrupting live room
+      roomsOut.push({
+        roomId: room.roomId,
+        createdAt: room.createdAt,
+        aiBatchCursor: room.aiBatchCursor,
+        tiles: Array.from(room.tiles.values()),
+        empires: Array.from(room.empires.values()),
+        alliances: Array.from(room.alliances.values()),
+        tradeOffers: Array.from(room.tradeOffers.values()),
+        worldBosses: Array.from(room.worldBosses.values()),
+        weatherZones: room.weatherZones,
+        bounties: Array.from(room.bounties.values()),
+        activeDecree: room.activeDecree,
+        chat: room.chat.slice(-60),
+        reports: room.reports.slice(-30),
+        scoutReports: room.scoutReports.slice(-20),
+      });
+    }
+    return {
+      version: 1,
+      savedAt: Date.now(),
+      rooms: roomsOut,
+    };
+  }
+
+  public importWorldState(raw: unknown): number {
+    if (!raw || typeof raw !== 'object') return 0;
+    const obj = raw as { rooms?: unknown[] };
+    if (!Array.isArray(obj.rooms) || obj.rooms.length === 0) return 0;
+
+    let restoredRooms = 0;
+    const now = Date.now();
+    for (const item of obj.rooms) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const roomId = typeof r.roomId === 'string' && r.roomId ? r.roomId : 'VALORIA-1';
+      const tilesArr = Array.isArray(r.tiles) ? (r.tiles as MapTile[]) : [];
+      const empiresArr = Array.isArray(r.empires) ? (r.empires as Empire[]) : [];
+      if (tilesArr.length === 0 || empiresArr.length === 0) continue;
+
+      const room: RoomState = {
+        roomId,
+        createdAt: Number(r.createdAt || now),
+        lastTickAt: now,
+        lastCombatTickAt: now,
+        lastAiTickAt: now,
+        lastWorldTickAt: now,
+        aiBatchCursor: Math.max(0, Math.floor(Number(r.aiBatchCursor || 0))),
+        tiles: new Map<string, MapTile>(),
+        empires: new Map<string, Empire>(),
+        sessions: new Map<string, string>(),
+        marches: new Map<string, March>(),
+        rallies: new Map<string, Rally>(),
+        battles: new Map<string, ActiveBattle>(),
+        alliances: new Map<string, Alliance>(),
+        tradeOffers: new Map<string, TradeOffer>(),
+        worldBosses: new Map<string, WorldBoss>(),
+        weatherZones: Array.isArray(r.weatherZones) ? (r.weatherZones as ActiveWeatherZone[]) : [],
+        bounties: new Map<string, BountyContract>(),
+        activeDecree: (r.activeDecree as EmperorDecree | null) || null,
+        chat: Array.isArray(r.chat) ? (r.chat as ChatMessage[]).slice(-60) : [],
+        reports: Array.isArray(r.reports) ? (r.reports as BattleReport[]).slice(-30) : [],
+        scoutReports: Array.isArray(r.scoutReports) ? (r.scoutReports as ScoutReport[]).slice(-20) : [],
+      };
+
+      for (const t of tilesArr) {
+        if (t && typeof t.x === 'number' && typeof t.y === 'number') {
+          room.tiles.set(tileKey(t.x, t.y), t);
+        }
+      }
+      for (const emp of empiresArr) {
+        if (!emp || !emp.id) continue;
+        // Clear stale march assignments on restart so heroes & dragons are never locked
+        if (emp.heroes) {
+          for (const h of Object.values(emp.heroes)) {
+            if (h) h.assignedMarchId = null;
+          }
+        }
+        if (emp.dragon) emp.dragon.assignedMarchId = null;
+        if (!emp.buildingLayout) {
+          emp.buildingLayout = { ...DEFAULT_BUILDING_LAYOUT };
+        }
+        if (!emp.dailyQuests || emp.dailyQuests.dateKey !== getDailyDateKey(now)) {
+          emp.dailyQuests = createDefaultDailyQuests(getDailyDateKey(now));
+        }
+        room.empires.set(emp.id, emp);
+      }
+      if (Array.isArray(r.alliances)) {
+        for (const al of r.alliances as Alliance[]) {
+          if (al && al.id) room.alliances.set(al.id, al);
+        }
+      }
+      if (Array.isArray(r.tradeOffers)) {
+        for (const off of r.tradeOffers as TradeOffer[]) {
+          if (off && off.id) room.tradeOffers.set(off.id, off);
+        }
+      }
+      if (Array.isArray(r.worldBosses)) {
+        for (const b of r.worldBosses as WorldBoss[]) {
+          if (b && b.id) room.worldBosses.set(b.id, b);
+        }
+      }
+      if (Array.isArray(r.bounties)) {
+        for (const bnt of r.bounties as BountyContract[]) {
+          if (bnt && bnt.id) room.bounties.set(bnt.id, bnt);
+        }
+      }
+      this.rooms.set(roomId, room);
+      restoredRooms += 1;
+    }
+    return restoredRooms;
   }
 }

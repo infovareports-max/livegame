@@ -16,7 +16,7 @@
     },
     "PlayerProfile": {
       "title": "PlayerProfile",
-      "description": "Persisted empire progression, diamonds, inventory, peace shield, gear, traps, troops, heroes, and dragon state for online players.",
+      "description": "Persisted empire progression, coordinates, 3D citadel building layout, daily quests, diamonds, inventory, peace shield, gear, traps, troops, heroes, and dragon state for online players and admin.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -24,6 +24,8 @@
         "bannerColor": { "type": "string", "minLength": 4, "maxLength": 16 },
         "roomId": { "type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[A-Z0-9\\-]+$" },
         "empireClass": { "type": "string", "enum": ["none", "farmer", "raider", "trader"] },
+        "mapX": { "type": "integer" },
+        "mapY": { "type": "integer" },
         "keepLevel": { "type": "integer" },
         "powerScore": { "type": "integer" },
         "kills": { "type": "integer" },
@@ -45,9 +47,11 @@
         "inventory": { "type": "object" },
         "forgedGear": { "type": "object" },
         "buildingLevels": { "type": "object" },
+        "buildingLayout": { "type": "object" },
         "researchLevels": { "type": "object" },
         "unlockedHeroes": { "type": "array" },
         "claimedQuests": { "type": "array" },
+        "dailyQuests": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -57,6 +61,8 @@
         "bannerColor",
         "roomId",
         "empireClass",
+        "mapX",
+        "mapY",
         "keepLevel",
         "powerScore",
         "kills",
@@ -78,9 +84,11 @@
         "inventory",
         "forgedGear",
         "buildingLevels",
+        "buildingLayout",
         "researchLevels",
         "unlockedHeroes",
         "claimedQuests",
+        "dailyQuests",
         "createdAt",
         "updatedAt"
       ]
@@ -131,7 +139,7 @@
     },
     "/playerProfiles/{userId}": {
       "schema": { "$ref": "#/entities/PlayerProfile" },
-      "description": "Persisted empire progression and tactical stats synced across sessions."
+      "description": "Persisted empire progression, 3D building layout, daily quests, and tactical stats synced across sessions."
     },
     "/aiAccessRequests/{userId}": {
       "schema": { "$ref": "#/entities/AiAccessRequest" },

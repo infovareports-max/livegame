@@ -89,6 +89,42 @@ export interface ForgedGearState {
   relicLevel: number;
 }
 
+export interface CitadelSlotCoord {
+  gx: number;
+  gy: number;
+}
+
+export const CITADEL_GRID_SIZE = 12;
+
+export type DailyQuestMetricKey =
+  | 'upgradesCompleted'
+  | 'troopsTrained'
+  | 'marchesSent'
+  | 'resourcesGathered'
+  | 'bossOrPvpBattles'
+  | 'tradeActions';
+
+export interface DailyQuestProgress {
+  dateKey: string; // YYYY-MM-DD (UTC)
+  upgradesCompleted: number;
+  troopsTrained: number;
+  marchesSent: number;
+  resourcesGathered: number;
+  bossOrPvpBattles: number;
+  tradeActions: number;
+  claimedIds: string[];
+}
+
+export interface VictoryCelebration {
+  id: string;
+  kind: 'battle' | 'boss' | 'quest' | 'upgrade' | 'hero';
+  title: string;
+  subtitle: string;
+  rewardsText: string;
+  mapX?: number;
+  mapY?: number;
+}
+
 export interface BuildingState {
   id: BuildingId;
   level: number;
@@ -138,6 +174,7 @@ export interface Empire {
   honorPoints: number;
   bossDamageTotal: number;
   buildings: Record<BuildingId, BuildingState>;
+  buildingLayout: Record<BuildingId, CitadelSlotCoord>;
   research: Record<TechId, number>;
   activeResearch: { techId: TechId; finishAt: number } | null;
   troops: TroopBag;
@@ -152,6 +189,7 @@ export interface Empire {
   powerScore: number;
   kills: number;
   claimedQuests: string[];
+  dailyQuests: DailyQuestProgress;
   lastUpdated: number;
 }
 
@@ -161,6 +199,8 @@ export interface SavedProfilePayload {
   bannerColor: string;
   roomId: string;
   empireClass: EmpireClass;
+  mapX: number;
+  mapY: number;
   keepLevel: number;
   powerScore: number;
   kills: number;
@@ -182,9 +222,11 @@ export interface SavedProfilePayload {
   inventory: EmpireInventory;
   forgedGear: ForgedGearState;
   buildingLevels: Record<string, number>;
+  buildingLayout: Record<string, CitadelSlotCoord>;
   researchLevels: Record<string, number>;
   unlockedHeroes: string[];
   claimedQuests: string[];
+  dailyQuests: DailyQuestProgress;
 }
 
 export type AiAccessStatus = 'none' | 'pending' | 'approved' | 'rejected';
@@ -813,6 +855,25 @@ export const BUILDING_CONFIGS: Record<BuildingId, BuildingConfig> = {
   },
 };
 
+export const DEFAULT_BUILDING_LAYOUT: Record<BuildingId, CitadelSlotCoord> = {
+  keep: { gx: 5, gy: 5 },
+  eyrie: { gx: 5, gy: 2 },
+  academy: { gx: 8, gy: 2 },
+  tavern: { gx: 9, gy: 4 },
+  barracks: { gx: 2, gy: 3 },
+  archery: { gx: 1, gy: 5 },
+  stables: { gx: 2, gy: 7 },
+  watchtower: { gx: 1, gy: 9 },
+  hospital: { gx: 4, gy: 8 },
+  classGuild: { gx: 6, gy: 8 },
+  allianceHall: { gx: 5, gy: 10 },
+  tradeCenter: { gx: 8, gy: 7 },
+  granary: { gx: 3, gy: 10 },
+  lumberyard: { gx: 9, gy: 9 },
+  foundry: { gx: 10, gy: 6 },
+  treasury: { gx: 8, gy: 10 },
+};
+
 export interface TroopConfig {
   id: TroopType;
   name: string;
@@ -1178,6 +1239,118 @@ export const SOVEREIGN_QUESTS: SovereignQuest[] = [
   },
 ];
 
+export interface DailyQuestDef {
+  id: string;
+  title: string;
+  description: string;
+  metric: DailyQuestMetricKey;
+  target: number;
+  rewardText: string;
+  diamonds: number;
+  scrolls: number;
+  crystals: number;
+  medals: number;
+  gold: number;
+}
+
+export const DAILY_QUESTS: DailyQuestDef[] = [
+  {
+    id: 'dq_upgrade',
+    title: 'Master Architect',
+    description: 'Start or finish 2 Citadel building upgrades today.',
+    metric: 'upgradesCompleted',
+    target: 2,
+    rewardText: '+80 Diamonds · +1 Scroll · +300 Gold',
+    diamonds: 80,
+    scrolls: 1,
+    crystals: 10,
+    medals: 10,
+    gold: 300,
+  },
+  {
+    id: 'dq_train',
+    title: 'Drill the Legions',
+    description: 'Train 50 or more troops across Barracks, Stables, or Archery.',
+    metric: 'troopsTrained',
+    target: 50,
+    rewardText: '+75 Diamonds · +15 Crystals · +250 Gold',
+    diamonds: 75,
+    scrolls: 0,
+    crystals: 15,
+    medals: 12,
+    gold: 250,
+  },
+  {
+    id: 'dq_march',
+    title: 'Realm Expedition',
+    description: 'Dispatch 2 marches onto the 3D World Map.',
+    metric: 'marchesSent',
+    target: 2,
+    rewardText: '+70 Diamonds · +15 Medals · +250 Gold',
+    diamonds: 70,
+    scrolls: 0,
+    crystals: 12,
+    medals: 15,
+    gold: 250,
+  },
+  {
+    id: 'dq_gather',
+    title: 'Imperial Harvest',
+    description: 'Gather 600+ total resources from World Map resource veins.',
+    metric: 'resourcesGathered',
+    target: 600,
+    rewardText: '+90 Diamonds · +1 Scroll · +400 Gold',
+    diamonds: 90,
+    scrolls: 1,
+    crystals: 15,
+    medals: 15,
+    gold: 400,
+  },
+  {
+    id: 'dq_trade',
+    title: 'Merchant Guild Accord',
+    description: 'Complete 1 Market Exchange or Trade Caravan deal.',
+    metric: 'tradeActions',
+    target: 1,
+    rewardText: '+65 Diamonds · +10 Crystals · +350 Gold',
+    diamonds: 65,
+    scrolls: 0,
+    crystals: 10,
+    medals: 10,
+    gold: 350,
+  },
+  {
+    id: 'dq_combat',
+    title: 'Blood & Dragonfire',
+    description: 'Engage 1 PvP/Sanctuary battle or strike a World Boss Dragon.',
+    metric: 'bossOrPvpBattles',
+    target: 1,
+    rewardText: '+120 Diamonds · +2 Scrolls · +30 Crystals',
+    diamonds: 120,
+    scrolls: 2,
+    crystals: 30,
+    medals: 25,
+    gold: 500,
+  },
+];
+
+export function getDailyDateKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+export function createDefaultDailyQuests(dateKey = getDailyDateKey()): DailyQuestProgress {
+  return {
+    dateKey,
+    upgradesCompleted: 0,
+    troopsTrained: 0,
+    marchesSent: 0,
+    resourcesGathered: 0,
+    bossOrPvpBattles: 0,
+    tradeActions: 0,
+    claimedIds: [],
+  };
+}
+
 export function getBuildingUpgradeCost(id: BuildingId, currentLevel: number): ResourceBag {
   const cfg = BUILDING_CONFIGS[id];
   const mult = Math.pow(1.36, currentLevel - 1);
@@ -1254,6 +1427,8 @@ export type ClientWsMessage =
     }
   | { type: 'building:upgrade'; payload: { buildingId: BuildingId } }
   | { type: 'building:instant'; payload: { buildingId: BuildingId; useSpeedup?: boolean } }
+  | { type: 'building:move'; payload: { buildingId: BuildingId; gx: number; gy: number } }
+  | { type: 'building:reset_layout'; payload: Record<string, never> }
   | { type: 'troop:train'; payload: { troopType: TroopType; count: number } }
   | { type: 'tech:research'; payload: { techId: TechId } }
   | { type: 'hero:recruit'; payload: { heroId: HeroId } }
@@ -1297,6 +1472,7 @@ export type ClientWsMessage =
   | { type: 'dragon:switch_aspect'; payload: { aspect: DragonAspect } }
   | { type: 'dragon:shout'; payload: { shout: DragonShoutType } }
   | { type: 'quest:claim'; payload: { questId: string } }
+  | { type: 'quest:claim_daily'; payload: { questId: string } }
   | {
       type: 'march:dispatch';
       payload: {
@@ -1357,6 +1533,7 @@ export type ServerWsMessage =
         kind: 'info' | 'warning' | 'battle' | 'victory';
         title: string;
         detail: string;
+        celebration?: VictoryCelebration;
       };
     }
   | { type: 'error'; payload: { message: string } };
