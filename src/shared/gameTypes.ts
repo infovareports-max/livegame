@@ -141,6 +141,18 @@ export interface SavedProfilePayload {
   claimedQuests: string[];
 }
 
+export type AiAccessStatus = 'none' | 'pending' | 'approved' | 'rejected';
+
+export interface AiAccessRequestRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reason: string;
+  grantToken: string;
+  reviewedByEmail: string;
+}
+
 export interface AdminEmpireMutation {
   addResources?: Partial<ResourceBag>;
   setResources?: Partial<ResourceBag>;
@@ -333,6 +345,7 @@ export interface RoomSummary {
 // ============================================================================
 
 export const MAP_SIZE = 96;
+export const ADMIN_EMAIL = 'infovareports@gmail.com';
 
 export const BANNER_COLORS = [
   { id: 'gold', label: 'Imperial Gold', hex: '#D4AF37' },
@@ -954,9 +967,10 @@ export type ClientWsMessage =
         playerName: string;
         bannerColor: string;
         sessionToken?: string;
+        idToken: string;
         firebaseUid?: string;
         savedProfile?: SavedProfilePayload;
-        adminClaimToken?: string;
+        claimAdminCitadel?: boolean;
       };
     }
   | { type: 'building:upgrade'; payload: { buildingId: BuildingId } }

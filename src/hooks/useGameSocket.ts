@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getFreshIdToken } from '../lib/firebase';
 import type {
   BuildingId,
   ClientWsMessage,
@@ -24,9 +25,10 @@ export interface GameToast {
 }
 
 export interface JoinRealmOptions {
-  firebaseUid?: string;
+  idToken: string;
+  firebaseUid: string;
   savedProfile?: SavedProfilePayload;
-  adminClaimToken?: string;
+  claimAdminCitadel?: boolean;
 }
 
 export function useGameSocket() {
@@ -36,7 +38,8 @@ export function useGameSocket() {
     roomId: string;
     playerName: string;
     bannerColor: string;
-    firebaseUid?: string;
+    firebaseUid: string;
+    claimAdminCitadel?: boolean;
   } | null>(null);
 
   const [connected, setConnected] = useState(false);
@@ -86,14 +89,17 @@ export function useGameSocket() {
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
-    ws.onopen = () => {
+    ws.onopen = async () => {
       setConnected(true);
       if (joinParamsRef.current) {
+        const freshToken = await getFreshIdToken().catch(() => null);
+        if (!freshToken || ws.readyState !== WebSocket.OPEN) return;
         ws.send(
           JSON.stringify({
             type: 'room:join',
             payload: {
               ...joinParamsRef.current,
+              idToken: freshToken,
               sessionToken: sessionTokenRef.current ?? undefined,
             },
           } satisfies ClientWsMessage)
@@ -146,13 +152,14 @@ export function useGameSocket() {
       roomId: string,
       playerName: string,
       bannerColor: string,
-      opts?: JoinRealmOptions
+      opts: JoinRealmOptions
     ) => {
       joinParamsRef.current = {
         roomId,
         playerName,
         bannerColor,
-        firebaseUid: opts?.firebaseUid,
+        firebaseUid: opts.firebaseUid,
+        claimAdminCitadel: opts.claimAdminCitadel,
       };
       sendRaw({
         type: 'room:join',
@@ -160,10 +167,11 @@ export function useGameSocket() {
           roomId,
           playerName,
           bannerColor,
-          sessionToken: opts?.adminClaimToken ? undefined : sessionTokenRef.current ?? undefined,
-          firebaseUid: opts?.firebaseUid,
-          savedProfile: opts?.savedProfile,
-          adminClaimToken: opts?.adminClaimToken,
+          sessionToken: opts.claimAdminCitadel ? undefined : sessionTokenRef.current ?? undefined,
+          idToken: opts.idToken,
+          firebaseUid: opts.firebaseUid,
+          savedProfile: opts.savedProfile,
+          claimAdminCitadel: opts.claimAdminCitadel,
         },
       });
     },

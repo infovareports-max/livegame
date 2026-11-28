@@ -6,32 +6,37 @@ interface TopCommandBarProps {
   activeTab: GameViewTab;
   onSelectTab: (tab: GameViewTab) => void;
   activeBattleCount: number;
+  isAdminUser?: boolean;
   isAdminEmpire?: boolean;
   onOpenLiveBattles: () => void;
   onOpenAiAdvisor: () => void;
   onReturnLobby: () => void;
 }
 
-const NAV_ITEMS: Array<{ id: GameViewTab; label: string }> = [
+const BASE_NAV_ITEMS: Array<{ id: GameViewTab; label: string }> = [
   { id: 'citadel', label: 'Citadel' },
   { id: 'map', label: 'World Map' },
   { id: 'legions', label: 'Legions' },
   { id: 'alliance', label: 'Alliance' },
   { id: 'reports', label: 'Reports' },
-  { id: 'admin', label: 'Admin' },
 ];
 
 export function TopCommandBar({
   activeTab,
   onSelectTab,
   activeBattleCount,
+  isAdminUser,
   isAdminEmpire,
   onOpenLiveBattles,
   onOpenAiAdvisor,
   onReturnLobby,
 }: TopCommandBarProps) {
+  const navItems = isAdminUser
+    ? [...BASE_NAV_ITEMS, { id: 'admin' as const, label: 'Admin' }]
+    : BASE_NAV_ITEMS;
+
   return (
-    <header className="bg-[#0B0D12] border-b border-[#D4AF37]/20 px-3 sm:px-4 md:px-8 h-14 flex items-center justify-between gap-3 md:gap-6">
+    <header className="bg-[#0B0D12] border-b border-[#D4AF37]/20 px-3 sm:px-4 md:px-8 h-12 md:h-14 flex items-center justify-between gap-3 md:gap-6 shrink-0">
       {/* Zone 1: Wordmark */}
       <div className="flex items-center gap-2 shrink-0">
         <span className="font-display text-base sm:text-lg font-bold tracking-wide text-[#D4AF37] whitespace-nowrap">
@@ -45,19 +50,19 @@ export function TopCommandBar({
         )}
       </div>
 
-      {/* Zone 2: Scrollable single-line navigation links */}
+      {/* Zone 2: Desktop / Tablet Navigation Links (Mobile uses fixed bottom nav) */}
       <nav
-        className="flex items-center gap-3.5 sm:gap-5 md:gap-7 overflow-x-auto no-scrollbar min-w-0"
+        className="hidden md:flex items-center gap-5 lg:gap-7 overflow-x-auto no-scrollbar min-w-0"
         aria-label="Empire Navigation"
       >
-        {NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const active = activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => onSelectTab(item.id)}
-              className={`py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
+              className={`py-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
                 active
                   ? 'text-[#ECE6D8] border-[#D4AF37]'
                   : item.id === 'admin'
@@ -80,7 +85,7 @@ export function TopCommandBar({
           className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#151A24] hover:bg-[#1C2230] border border-[#38BDF8]/35 text-[#38BDF8] text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
         >
           <Brain className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">AI Advisor</span>
+          <span>AI Tactician</span>
         </button>
 
         {activeBattleCount > 0 ? (

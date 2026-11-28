@@ -117,6 +117,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAiAccessRequest(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'status', 'reason',
+          'grantToken', 'reviewedByEmail', 'requestedAt', 'reviewedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'status', 'reason',
+          'grantToken', 'reviewedByEmail', 'requestedAt', 'reviewedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 180
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && data.reason is string && data.reason.size() <= 240
+        && data.grantToken is string && data.grantToken.size() <= 128
+        && data.reviewedByEmail is string && data.reviewedByEmail.size() <= 180
+        && data.requestedAt is timestamp
+        && data.reviewedAt is timestamp;
+    }
+
     function isValidAdminRecord(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'grantedAt'])
         && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
@@ -179,6 +201,48 @@ service cloud.firestore {
               'dragonLevel', 'dragonAspect', 'resources', 'troops',
               'buildingLevels', 'researchLevels', 'unlockedHeroes', 'claimedQuests',
               'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /aiAccessRequests/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrapAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidAiAccessRequest(incoming(), userId)
+        && incoming().requestedAt == request.time
+        && incoming().reviewedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().status == 'pending'
+            && incoming().grantToken == ''
+            && incoming().reviewedByEmail == ''
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isValidAiAccessRequest(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().reviewedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && existing().status == 'rejected'
+            && incoming().status == 'pending'
+            && incoming().grantToken == ''
+            && incoming().reviewedByEmail == ''
+            && incoming().requestedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'reason', 'status', 'grantToken',
+              'reviewedByEmail', 'requestedAt', 'reviewedAt'
             ])
           )
         );

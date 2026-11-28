@@ -19,7 +19,13 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { Empire, HeroId, SavedProfilePayload } from '../shared/gameTypes';
+import {
+  ADMIN_EMAIL,
+  type AiAccessRequestRecord,
+  type Empire,
+  type HeroId,
+  type SavedProfilePayload,
+} from '../shared/gameTypes';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -27,6 +33,10 @@ export const auth = getAuth(app);
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function isAdminEmail(email?: string | null): boolean {
+  return Boolean(email && email.toLowerCase() === ADMIN_EMAIL);
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -95,10 +105,25 @@ export function watchAuthState(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
+export async function getFreshIdToken(): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  return auth.currentUser.getIdToken();
+}
+
 export async function signInWithGoogleGmail(): Promise<User> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  await ensureUserAccountDoc(cred.user);
-  return cred.user;
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    await ensureUserAccountDoc(cred.user);
+    return cred.user;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('auth/unauthorized-domain')) {
+      throw new Error(
+        `Domain "${window.location.hostname}" is not yet authorized in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+      );
+    }
+    throw error;
+  }
 }
 
 export async function signOutGoogle(): Promise<void> {
@@ -117,7 +142,7 @@ export async function ensureUserAccountDoc(user: User): Promise<void> {
         uid: user.uid,
         email: user.email.slice(0, 180),
         displayName: cleanName,
-        role: user.email === 'infovareports@gmail.com' ? 'admin' : 'player',
+        role: isAdminEmail(user.email) ? 'admin' : 'player',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -133,6 +158,7 @@ export async function ensureUserAccountDoc(user: User): Promise<void> {
 }
 
 export async function loadSavedPlayerProfile(uid: string): Promise<SavedProfilePayload | null> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
   const path = `playerProfiles/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'playerProfiles', uid));
@@ -179,7 +205,9 @@ export async function saveEmpireProfileToFirestore(
   roomId: string,
   empire: Empire
 ): Promise<void> {
-  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
+    return;
+  }
   const path = `playerProfiles/${uid}`;
   const ref = doc(db, 'playerProfiles', uid);
 
@@ -249,8 +277,8 @@ export async function saveEmpireProfileToFirestore(
 export async function listAllSavedProfilesAsAdmin(): Promise<SavedProfilePayload[]> {
   const path = 'playerProfiles';
   const current = auth.currentUser;
-  if (!current || !current.emailVerified || current.email !== 'infovareports@gmail.com') {
-    throw new Error('Sign in with verified admin Gmail (infovareports@gmail.com) to inspect saved accounts.');
+  if (!current || !current.emailVerified || !isAdminEmail(current.email)) {
+    throw new Error(`Sign in with verified admin Gmail (${ADMIN_EMAIL}) to inspect saved accounts.`);
   }
   try {
     const snap = await getDocs(collection(db, path));
@@ -290,5 +318,139 @@ export async function listAllSavedProfilesAsAdmin(): Promise<SavedProfilePayload
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function getMyAiAccessRequest(uid: string): Promise<AiAccessRequestRecord | null> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
+  const path = `aiAccessRequests/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'aiAccessRequests', uid));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      uid: String(d.uid || uid),
+      email: String(d.email || ''),
+      displayName: String(d.displayName || 'Sovereign'),
+      status:
+        d.status === 'approved' || d.status === 'rejected' ? d.status : 'pending',
+      reason: String(d.reason || ''),
+      grantToken: String(d.grantToken || ''),
+      reviewedByEmail: String(d.reviewedByEmail || ''),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function submitAiAccessRequest(
+  user: User,
+  displayName: string,
+  reason: string
+): Promise<void> {
+  if (!user.uid || !user.email || !user.emailVerified) {
+    throw new Error('Please sign in with a verified Google/Gmail account first.');
+  }
+  const path = `aiAccessRequests/${user.uid}`;
+  const ref = doc(db, 'aiAccessRequests', user.uid);
+  const cleanDisplay = (displayName || user.displayName || user.email.split('@')[0] || 'Sovereign').slice(0, 40);
+  const cleanReason = (reason || 'Requesting AI War Tactician unlock for my empire.').slice(0, 240);
+
+  try {
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      await setDoc(ref, {
+        uid: user.uid,
+        email: user.email.slice(0, 180),
+        displayName: cleanDisplay,
+        status: 'pending',
+        reason: cleanReason,
+        grantToken: '',
+        reviewedByEmail: '',
+        requestedAt: serverTimestamp(),
+        reviewedAt: serverTimestamp(),
+      });
+    } else if (existing.data().status === 'rejected') {
+      await updateDoc(ref, {
+        displayName: cleanDisplay,
+        reason: cleanReason,
+        status: 'pending',
+        grantToken: '',
+        reviewedByEmail: '',
+        requestedAt: serverTimestamp(),
+        reviewedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function listAllAiAccessRequestsAsAdmin(): Promise<AiAccessRequestRecord[]> {
+  const path = 'aiAccessRequests';
+  const current = auth.currentUser;
+  if (!current || !current.emailVerified || !isAdminEmail(current.email)) {
+    throw new Error(`Sign in with verified admin Gmail (${ADMIN_EMAIL}) to inspect AI requests.`);
+  }
+  try {
+    const snap = await getDocs(collection(db, path));
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        uid: String(d.uid || docSnap.id),
+        email: String(d.email || ''),
+        displayName: String(d.displayName || 'Sovereign'),
+        status:
+          d.status === 'approved' || d.status === 'rejected' ? d.status : 'pending',
+        reason: String(d.reason || ''),
+        grantToken: String(d.grantToken || ''),
+        reviewedByEmail: String(d.reviewedByEmail || ''),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateAiAccessRequestAsAdmin(
+  record: {
+    uid: string;
+    email: string;
+    displayName: string;
+    reason: string;
+  },
+  status: 'approved' | 'rejected',
+  grantToken: string
+): Promise<void> {
+  const current = auth.currentUser;
+  if (!current || !current.emailVerified || !isAdminEmail(current.email)) {
+    throw new Error('Only the verified admin can review AI access requests.');
+  }
+  const path = `aiAccessRequests/${record.uid}`;
+  const ref = doc(db, 'aiAccessRequests', record.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid: record.uid,
+        email: record.email.slice(0, 180),
+        displayName: record.displayName.slice(0, 40) || 'Sovereign',
+        status,
+        reason: record.reason.slice(0, 240) || 'Admin decision',
+        grantToken: status === 'approved' ? grantToken.slice(0, 128) : '',
+        reviewedByEmail: ADMIN_EMAIL,
+        requestedAt: serverTimestamp(),
+        reviewedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        status,
+        grantToken: status === 'approved' ? grantToken.slice(0, 128) : '',
+        reviewedByEmail: ADMIN_EMAIL,
+        reviewedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

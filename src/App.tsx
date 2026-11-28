@@ -1,5 +1,13 @@
 import type { User } from 'firebase/auth';
-import { X } from 'lucide-react';
+import {
+  Castle,
+  Globe,
+  ScrollText,
+  ShieldAlert,
+  Swords,
+  Users,
+  X,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
 import { AiAdvisorModal } from './components/AiAdvisorModal';
@@ -13,7 +21,12 @@ import { ResourceRibbon } from './components/ResourceRibbon';
 import { GameViewTab, TopCommandBar } from './components/TopCommandBar';
 import { WorldMapCanvas } from './components/WorldMapCanvas';
 import { useGameSocket } from './hooks/useGameSocket';
-import { saveEmpireProfileToFirestore, watchAuthState } from './lib/firebase';
+import {
+  getFreshIdToken,
+  isAdminEmail,
+  saveEmpireProfileToFirestore,
+  watchAuthState,
+} from './lib/firebase';
 import { soundFx } from './utils/soundFx';
 
 export default function App() {
@@ -35,16 +48,27 @@ export default function App() {
   const [selectedBattleId, setSelectedBattleId] = useState<string | null>(null);
   const [aiAdvisorOpen, setAiAdvisorOpen] = useState(false);
 
-  // Firebase Auth & Admin Session State (strictly in React memory, never localStorage)
   const [authUser, setAuthUser] = useState<User | null>(null);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [lobbyAdminOpen, setLobbyAdminOpen] = useState(false);
 
   useEffect(() => {
     return watchAuthState((user) => {
       setAuthUser(user);
+      if (!user) {
+        leaveRealmToLobby();
+      }
     });
-  }, []);
+  }, [leaveRealmToLobby]);
+
+  const isAdminUser = Boolean(
+    authUser?.emailVerified && isAdminEmail(authUser?.email)
+  );
+
+  // If user is on admin tab without admin privilege, reset to citadel
+  useEffect(() => {
+    if (activeTab === 'admin' && !isAdminUser) {
+      setActiveTab('citadel');
+    }
+  }, [activeTab, isAdminUser]);
 
   const handleToggleMute = () => {
     setMuted((prev) => {
@@ -75,9 +99,15 @@ export default function App() {
     latestSyncStateRef.current = null;
   }
 
-  // Periodic cloud save every 15 seconds while signed into Gmail
+  // Save initial profile immediately on join and sync every 15 seconds while signed in
   useEffect(() => {
-    if (!authUser || !joined) return;
+    if (!authUser || !joined || !snapshot || !playerEmpire) return;
+    if (!playerEmpire.isAdminEmpire) {
+      void saveEmpireProfileToFirestore(authUser.uid, snapshot.roomId, playerEmpire).catch(() => {
+        // Non-fatal initial cloud save
+      });
+    }
+
     const timer = setInterval(() => {
       const cur = latestSyncStateRef.current;
       if (cur) {
@@ -95,38 +125,27 @@ export default function App() {
       }
       clearInterval(timer);
     };
-  }, [authUser, joined]);
+  }, [authUser, joined, snapshot?.roomId, playerEmpire?.id]);
 
-  const handleClaimAdminCitadel = (targetRoomId: string, claimToken: string) => {
+  const handleClaimAdminCitadel = async (targetRoomId: string) => {
+    if (!authUser || !isAdminUser) return;
+    const idToken = await getFreshIdToken();
+    if (!idToken) return;
     joinRealm(targetRoomId, 'Sovereign Citadel', '#D4AF37', {
-      adminClaimToken: claimToken,
+      idToken,
+      firebaseUid: authUser.uid,
+      claimAdminCitadel: true,
     });
-    setLobbyAdminOpen(false);
     setActiveTab('citadel');
   };
 
-  if (!joined || !snapshot || !playerEmpire) {
-    if (lobbyAdminOpen) {
-      return (
-        <div className="h-screen flex flex-col bg-[#0B0D12] text-[#ECE6D8] overflow-hidden">
-          <AdminPanelView
-            adminToken={adminToken}
-            onSetAdminToken={setAdminToken}
-            authUser={authUser}
-            onClaimAdminCitadel={handleClaimAdminCitadel}
-            onClose={() => setLobbyAdminOpen(false)}
-          />
-        </div>
-      );
-    }
-
+  if (!joined || !snapshot || !playerEmpire || !authUser || !authUser.emailVerified) {
     return (
       <>
         <LobbyModal
           connected={connected}
           authUser={authUser}
           onJoinRealm={joinRealm}
-          onOpenAdminPanel={() => setLobbyAdminOpen(true)}
         />
         {toasts.length > 0 && (
           <div className="fixed bottom-4 right-4 z-50 space-y-2 w-80 max-w-[calc(100vw-2rem)]">
@@ -158,12 +177,28 @@ export default function App() {
   const maxMarches = 2 + Math.floor(playerEmpire.buildings.keep.level / 3);
   const unresolvedBattles = snapshot.battles.filter((b) => !b.resolved);
 
+  const mobileNavItems: Array<{
+    id: GameViewTab;
+    label: string;
+    icon: typeof Castle;
+  }> = [
+    { id: 'citadel', label: 'Citadel', icon: Castle },
+    { id: 'map', label: 'Map', icon: Globe },
+    { id: 'legions', label: 'Legions', icon: Swords },
+    { id: 'alliance', label: 'Alliance', icon: Users },
+    { id: 'reports', label: 'Reports', icon: ScrollText },
+  ];
+  if (isAdminUser) {
+    mobileNavItems.push({ id: 'admin', label: 'Admin', icon: ShieldAlert });
+  }
+
   return (
-    <div className="h-screen flex flex-col bg-[#0B0D12] text-[#ECE6D8] overflow-hidden">
+    <div className="h-dvh flex flex-col bg-[#0B0D12] text-[#ECE6D8] overflow-hidden">
       <TopCommandBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         activeBattleCount={unresolvedBattles.length}
+        isAdminUser={isAdminUser}
         isAdminEmpire={playerEmpire.isAdminEmpire}
         onOpenLiveBattles={() => setBattleModalOpen(true)}
         onOpenAiAdvisor={() => setAiAdvisorOpen(true)}
@@ -248,19 +283,48 @@ export default function App() {
           <ReportsView snapshot={snapshot} playerEmpire={playerEmpire} />
         )}
 
-        {activeTab === 'admin' && (
+        {activeTab === 'admin' && isAdminUser && (
           <AdminPanelView
-            adminToken={adminToken}
-            onSetAdminToken={setAdminToken}
             currentRoomId={snapshot.roomId}
             authUser={authUser}
-            onClaimAdminCitadel={handleClaimAdminCitadel}
+            onClaimAdminCitadel={(roomId) => void handleClaimAdminCitadel(roomId)}
           />
         )}
       </main>
 
+      {/* Dedicated Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile Empire Navigation"
+        className="md:hidden h-14 bg-[#0B0D12] border-t border-[#D4AF37]/25 grid shrink-0 z-40"
+        style={{ gridTemplateColumns: `repeat(${mobileNavItems.length}, minmax(0, 1fr))` }}
+      >
+        {mobileNavItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'text-[#D4AF37] bg-[#151A24]'
+                  : item.id === 'admin'
+                    ? 'text-[#D4AF37]/75'
+                    : 'text-[#989EA9] hover:text-[#ECE6D8]'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate max-w-full px-0.5">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
       {aiAdvisorOpen && (
         <AiAdvisorModal
+          authUser={authUser}
+          isAdminUser={isAdminUser}
           roomId={snapshot.roomId}
           empireId={playerEmpire.id}
           empireName={playerEmpire.name}
@@ -281,7 +345,7 @@ export default function App() {
 
       {/* Toast Feed */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-40 space-y-2 w-80 max-w-[calc(100vw-2rem)]">
+        <div className="fixed bottom-16 md:bottom-4 right-3 sm:right-4 z-40 space-y-2 w-80 max-w-[calc(100vw-1.5rem)]">
           {toasts.map((t) => {
             const borderColor =
               t.kind === 'error' || t.kind === 'warning'

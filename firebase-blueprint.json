@@ -65,6 +65,33 @@
         "updatedAt"
       ]
     },
+    "AiAccessRequest": {
+      "title": "AiAccessRequest",
+      "description": "User request and admin-approved entitlement record for unlocking AI War Tactician.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reason": { "type": "string", "maxLength": 240 },
+        "grantToken": { "type": "string", "maxLength": 128 },
+        "reviewedByEmail": { "type": "string", "maxLength": 180 },
+        "requestedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "status",
+        "reason",
+        "grantToken",
+        "reviewedByEmail",
+        "requestedAt",
+        "reviewedAt"
+      ]
+    },
     "AdminRecord": {
       "title": "AdminRecord",
       "description": "Explicit admin grant record for elevated platform operators.",
@@ -85,6 +112,10 @@
     "/playerProfiles/{userId}": {
       "schema": { "$ref": "#/entities/PlayerProfile" },
       "description": "Persisted empire progression and tactical stats synced across sessions."
+    },
+    "/aiAccessRequests/{userId}": {
+      "schema": { "$ref": "#/entities/AiAccessRequest" },
+      "description": "Admin-moderated AI War Tactician unlock requests and signed grant tokens."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

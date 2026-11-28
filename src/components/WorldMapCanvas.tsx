@@ -14,6 +14,7 @@ import {
   Snowflake,
   Swords,
   Users,
+  X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -1193,7 +1194,7 @@ export function WorldMapCanvas({
   return (
     <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden relative">
       {/* Full-Bleed Interactive 2D World Map Stage */}
-      <div className="flex-1 relative min-h-[480px] bg-[#080A0F]">
+      <div className="flex-1 relative min-h-0 bg-[#080A0F]">
         <canvas
           ref={canvasRef}
           onPointerDown={handlePointerDown}
@@ -1209,22 +1210,28 @@ export function WorldMapCanvas({
         />
 
         {/* Top-Left Camera Navigation */}
-        <div className="absolute top-4 left-4 flex flex-wrap items-center gap-2">
+        <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4 right-2.5 sm:right-auto flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => centerOn(playerEmpire.x, playerEmpire.y)}
-            className="px-3.5 py-2 rounded-lg bg-[#151A24]/90 backdrop-blur-md border border-[#D4AF37]/40 text-xs font-medium text-[#ECE6D8] hover:border-[#D4AF37] flex items-center gap-1.5 shadow-lg cursor-pointer"
+            className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-[#151A24]/90 backdrop-blur-md border border-[#D4AF37]/40 text-[11px] sm:text-xs font-medium text-[#ECE6D8] hover:border-[#D4AF37] flex items-center gap-1.5 shadow-lg cursor-pointer"
           >
             <Castle className="w-3.5 h-3.5 text-[#D4AF37]" />
-            My Citadel ({playerEmpire.x}, {playerEmpire.y})
+            <span className="hidden sm:inline">
+              My Citadel ({playerEmpire.x}, {playerEmpire.y})
+            </span>
+            <span className="sm:hidden">My Citadel</span>
           </button>
           <button
             type="button"
             onClick={() => centerOn(THRONE_CENTER, THRONE_CENTER)}
-            className="px-3.5 py-2 rounded-lg bg-[#151A24]/90 backdrop-blur-md border border-white/15 text-xs font-medium text-[#ECE6D8] hover:border-[#D4AF37] flex items-center gap-1.5 shadow-lg cursor-pointer"
+            className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-[#151A24]/90 backdrop-blur-md border border-white/15 text-[11px] sm:text-xs font-medium text-[#ECE6D8] hover:border-[#D4AF37] flex items-center gap-1.5 shadow-lg cursor-pointer"
           >
             <Crown className="w-3.5 h-3.5 text-[#D4AF37]" />
-            Imperial Throne ({THRONE_CENTER}, {THRONE_CENTER})
+            <span className="hidden sm:inline">
+              Imperial Throne ({THRONE_CENTER}, {THRONE_CENTER})
+            </span>
+            <span className="sm:hidden">Throne</span>
           </button>
           <div className="flex items-center rounded-lg bg-[#151A24]/90 backdrop-blur-md border border-white/15 overflow-hidden shadow-lg">
             <button
@@ -1233,7 +1240,7 @@ export function WorldMapCanvas({
                 cameraRef.current.zoom = Math.max(30, cameraRef.current.zoom - 10);
               }}
               aria-label="Zoom out"
-              className="p-2 text-[#989EA9] hover:text-[#ECE6D8] cursor-pointer"
+              className="p-1.5 sm:p-2 text-[#989EA9] hover:text-[#ECE6D8] cursor-pointer"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
@@ -1243,7 +1250,7 @@ export function WorldMapCanvas({
                 cameraRef.current.zoom = Math.min(124, cameraRef.current.zoom + 10);
               }}
               aria-label="Zoom in"
-              className="p-2 text-[#989EA9] hover:text-[#ECE6D8] border-l border-white/10 cursor-pointer"
+              className="p-1.5 sm:p-2 text-[#989EA9] hover:text-[#ECE6D8] border-l border-white/10 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -1252,7 +1259,7 @@ export function WorldMapCanvas({
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              className="px-3 py-2 rounded-lg bg-[#D4AF37] text-[#0B0D12] text-xs font-semibold flex items-center gap-1 shadow-lg cursor-pointer"
+              className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#D4AF37] text-[#0B0D12] text-[11px] sm:text-xs font-semibold flex items-center gap-1 shadow-lg cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
               Inspector
@@ -1313,14 +1320,14 @@ export function WorldMapCanvas({
 
         {/* Bottom-Left Active Marches Tracker */}
         {playerMarches.length > 0 && (
-          <div className="absolute bottom-4 left-4 w-80 max-w-[calc(100%-2rem)] bg-[#151A24]/95 backdrop-blur-md border border-[#D4AF37]/30 rounded-xl p-3 space-y-2 shadow-xl">
+          <div className="absolute bottom-3 left-3 sm:bottom-4 sm:left-4 w-64 sm:w-80 max-w-[calc(100%-1.5rem)] bg-[#151A24]/95 backdrop-blur-md border border-[#D4AF37]/30 rounded-xl p-2.5 sm:p-3 space-y-2 shadow-xl">
             <div className="flex items-center justify-between text-xs">
               <span className="font-display font-semibold text-[#D4AF37]">
                 Active Legions ({playerMarches.length})
               </span>
-              <span className="text-[11px] text-[#989EA9]">Click to track</span>
+              <span className="text-[11px] text-[#989EA9]">Tap to track</span>
             </div>
-            <div className="space-y-1.5 max-h-36 overflow-y-auto">
+            <div className="space-y-1.5 max-h-28 sm:max-h-36 overflow-y-auto">
               {playerMarches.map((m) => {
                 const eta = Math.max(0, Math.ceil((m.arrivesAt - Date.now()) / 1000));
                 return (
@@ -1365,11 +1372,11 @@ export function WorldMapCanvas({
         )}
       </div>
 
-      {/* Collapsible Right Sector Tactical Drawer */}
+      {/* Collapsible Sector Tactical Drawer (Slide-Up Bottom Sheet on Mobile, Side Panel on Desktop) */}
       {drawerOpen && (
-        <aside className="w-full lg:w-[360px] border-t lg:border-t-0 lg:border-l border-white/10 bg-[#10131B] overflow-y-auto shrink-0 flex flex-col">
+        <aside className="fixed inset-x-0 bottom-14 max-h-[60dvh] z-30 rounded-t-2xl border-t border-[#D4AF37]/35 shadow-2xl lg:static lg:max-h-none lg:rounded-none lg:z-auto lg:w-[360px] lg:border-t-0 lg:border-l lg:border-white/10 bg-[#10131B] overflow-y-auto shrink-0 flex flex-col">
           {/* Painted Landmark Header */}
-          <div className="relative h-36 bg-[#0B0D12] shrink-0">
+          <div className="relative h-28 sm:h-36 bg-[#0B0D12] shrink-0">
             <ResilientImage
               src={tileArtwork}
               alt={selectedTile.label}
@@ -1381,10 +1388,11 @@ export function WorldMapCanvas({
               type="button"
               onClick={() => setDrawerOpen(false)}
               title="Collapse panel for larger map"
-              aria-label="Collapse panel"
-              className="absolute top-3 right-3 p-1.5 rounded-lg bg-[#0B0D12]/80 border border-white/15 text-[#ECE6D8] hover:border-[#D4AF37] cursor-pointer"
+              aria-label="Close sector inspector"
+              className="absolute top-3 right-3 p-1.5 rounded-lg bg-[#0B0D12]/85 border border-white/15 text-[#ECE6D8] hover:border-[#D4AF37] cursor-pointer"
             >
-              <ChevronRight className="w-4 h-4" />
+              <ChevronRight className="w-4 h-4 hidden lg:block" />
+              <X className="w-4 h-4 lg:hidden" />
             </button>
             <div className="absolute bottom-3 left-4 right-4">
               <div className="flex items-center justify-between text-[11px] text-[#D4AF37]">

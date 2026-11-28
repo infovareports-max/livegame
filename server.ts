@@ -2,21 +2,34 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import crypto from 'crypto';
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
+import firebaseConfig from './firebase-applet-config.json';
 import { GameEngine } from './server/gameEngine';
-import type {
-  AdminEmpireMutation,
-  ClientWsMessage,
-  RealmSnapshot,
-  ServerWsMessage,
+import {
+  ADMIN_EMAIL,
+  type AdminEmpireMutation,
+  type ClientWsMessage,
+  type RealmSnapshot,
+  type ServerWsMessage,
 } from './src/shared/gameTypes';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const firebaseAdminApp = getApps().length
+  ? getApp()
+  : initializeApp({ projectId: firebaseConfig.projectId });
+const firebaseAuth = getAuth(firebaseAdminApp);
+
+interface AuthenticatedRequest extends Request {
+  firebaseUser?: DecodedIdToken;
+}
 
 interface ClientConnection {
   ws: WebSocket;
@@ -25,6 +38,34 @@ interface ClientConnection {
   empireId: string | null;
   msgCountWindow: number;
   windowStart: number;
+}
+
+// Derive a stable HMAC signing key for AI entitlement grants without exposing secrets
+const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString('hex');
+function getAiGrantSigningKey(): Buffer {
+  const base =
+    process.env.SESSION_SIGNING_SECRET?.trim() ||
+    (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+      ? process.env.GEMINI_API_KEY
+      : '') ||
+    EPHEMERAL_FALLBACK_KEY;
+  return crypto.createHash('sha256').update(`crown-wyrm-ai-grant:${base}`).digest();
+}
+
+function signAiGrantToken(uid: string, email: string): string {
+  return crypto
+    .createHmac('sha256', getAiGrantSigningKey())
+    .update(`${uid}:${email.toLowerCase().trim()}:approved`)
+    .digest('hex');
+}
+
+function verifyAiGrantToken(uid: string, email: string, candidate: unknown): boolean {
+  if (typeof candidate !== 'string' || candidate.length !== 64) return false;
+  const expected = signAiGrantToken(uid, email);
+  const a = Buffer.from(candidate, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -40,6 +81,54 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+async function verifyBearerIdToken(req: Request): Promise<DecodedIdToken | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) return null;
+  try {
+    const decoded = await firebaseAuth.verifyIdToken(token);
+    if (!decoded.email_verified || !decoded.email) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+async function requireVerifiedUser(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const decoded = await verifyBearerIdToken(req);
+  if (!decoded) {
+    res.status(401).json({ error: 'Please sign in with a verified Google account.' });
+    return;
+  }
+  req.firebaseUser = decoded;
+  next();
+}
+
+async function requireAdminUser(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const decoded = await verifyBearerIdToken(req);
+  if (!decoded) {
+    res.status(401).json({ error: 'Sign in with Google to verify admin identity.' });
+    return;
+  }
+  if (!decoded.email_verified || decoded.email?.toLowerCase() !== ADMIN_EMAIL) {
+    res.status(403).json({
+      error: `Admin access is restricted strictly to ${ADMIN_EMAIL}.`,
+    });
+    return;
+  }
+  req.firebaseUser = decoded;
+  next();
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '64kb' }));
@@ -47,51 +136,6 @@ async function startServer() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
   const connections = new Set<ClientConnection>();
-
-  // Server-side Admin Credential & Session State (never stored client-side)
-  let claimedAdminCredential: { salt: string; hashHex: string } | null = null;
-  const adminSessions = new Map<string, number>(); // token -> expiresAt
-  const adminClaimTokens = new Map<string, number>(); // single-use claim token -> expiresAt
-
-  function isEnvPasswordConfigured(): boolean {
-    return Boolean(process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.trim().length > 0);
-  }
-
-  function verifyAdminPassword(candidate: string): boolean {
-    const envPass = process.env.ADMIN_PASSWORD?.trim();
-    if (envPass && envPass.length > 0) {
-      const a = crypto.createHash('sha256').update(candidate).digest();
-      const b = crypto.createHash('sha256').update(envPass).digest();
-      return crypto.timingSafeEqual(a, b);
-    }
-    if (!claimedAdminCredential) return false;
-    const derived = crypto.scryptSync(candidate, claimedAdminCredential.salt, 64);
-    const expected = Buffer.from(claimedAdminCredential.hashHex, 'hex');
-    if (derived.length !== expected.length) return false;
-    return crypto.timingSafeEqual(derived, expected);
-  }
-
-  function issueAdminSessionToken(): string {
-    const token = crypto.randomBytes(32).toString('hex');
-    adminSessions.set(token, Date.now() + 12 * 60 * 60 * 1000);
-    return token;
-  }
-
-  function requireAdminBearer(req: Request, res: Response, next: NextFunction): void {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Admin authorization required.' });
-      return;
-    }
-    const token = authHeader.slice('Bearer '.length).trim();
-    const expiresAt = adminSessions.get(token);
-    if (!expiresAt || Date.now() > expiresAt) {
-      adminSessions.delete(token);
-      res.status(401).json({ error: 'Admin session expired. Please sign in again.' });
-      return;
-    }
-    next();
-  }
 
   function sendToSocket(ws: WebSocket, msg: ServerWsMessage): void {
     if (ws.readyState === WebSocket.OPEN) {
@@ -140,53 +184,13 @@ async function startServer() {
     res.json({ rooms: engine.getRoomSummaries() });
   });
 
-  // Admin Authentication Routes
-  app.get('/api/admin/status', (_req, res) => {
-    const envConfigured = isEnvPasswordConfigured();
-    res.json({
-      passwordConfigured: envConfigured || Boolean(claimedAdminCredential),
-      bootstrapRequired: !envConfigured && !claimedAdminCredential,
-    });
-  });
-
-  app.post('/api/admin/bootstrap', (req, res) => {
-    if (isEnvPasswordConfigured() || claimedAdminCredential) {
-      res.status(409).json({ error: 'Admin password is already configured.' });
-      return;
-    }
-    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'Choose an admin password between 6 and 128 characters.' });
-      return;
-    }
-    const salt = crypto.randomBytes(16).toString('hex');
-    const hashHex = crypto.scryptSync(password, salt, 64).toString('hex');
-    claimedAdminCredential = { salt, hashHex };
-    const token = issueAdminSessionToken();
-    res.json({ token });
-  });
-
-  app.post('/api/admin/login', (req, res) => {
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    if (!password) {
-      res.status(400).json({ error: 'Admin password is required.' });
-      return;
-    }
-    if (!verifyAdminPassword(password)) {
-      res.status(403).json({ error: 'Invalid admin password.' });
-      return;
-    }
-    const token = issueAdminSessionToken();
-    res.json({ token });
-  });
-
-  // Protected Admin Command Routes
-  app.get('/api/admin/overview', requireAdminBearer, (req, res) => {
+  // Protected Admin Command Routes (Restricted strictly to verified infovareports@gmail.com)
+  app.get('/api/admin/overview', requireAdminUser, (req, res) => {
     const roomId = typeof req.query.roomId === 'string' ? req.query.roomId : undefined;
     res.json(engine.getAdminOverview(roomId));
   });
 
-  app.post('/api/admin/mutate', requireAdminBearer, (req, res) => {
+  app.post('/api/admin/mutate', requireAdminUser, (req, res) => {
     const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId : 'VALORIA-1';
     const empireId = typeof req.body?.empireId === 'string' ? req.body.empireId : '';
     const mutation = (req.body?.mutation || {}) as AdminEmpireMutation;
@@ -203,14 +207,36 @@ async function startServer() {
     res.json({ ok: true, overview: engine.getAdminOverview(roomId) });
   });
 
-  app.post('/api/admin/claim-citadel', requireAdminBearer, (_req, res) => {
-    const claimToken = crypto.randomBytes(24).toString('hex');
-    adminClaimTokens.set(claimToken, Date.now() + 2 * 60 * 1000);
-    res.json({ claimToken });
+  app.post('/api/admin/ai-grant', requireAdminUser, (req, res) => {
+    const targetUid = typeof req.body?.targetUid === 'string' ? req.body.targetUid.trim() : '';
+    const targetEmail = typeof req.body?.targetEmail === 'string' ? req.body.targetEmail.trim() : '';
+    const status = req.body?.status === 'approved' ? 'approved' : 'rejected';
+
+    if (!targetUid || !targetEmail || targetUid.length > 128 || targetEmail.length > 180) {
+      res.status(400).json({ error: 'Valid targetUid and targetEmail are required.' });
+      return;
+    }
+
+    const grantToken = status === 'approved' ? signAiGrantToken(targetUid, targetEmail) : '';
+    res.json({ ok: true, status, grantToken });
   });
 
-  // Server-Side Gemini AI Tactical Strategist & Realm Analyst Routes
-  app.post('/api/ai/strategist', async (req, res) => {
+  // Server-Side Gemini AI Tactical Strategist (Requires Verified Auth + Admin Approval or Admin Email)
+  app.post('/api/ai/strategist', requireVerifiedUser, async (req: AuthenticatedRequest, res) => {
+    const caller = req.firebaseUser;
+    if (!caller || !caller.email) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const isCallerAdmin = caller.email.toLowerCase() === ADMIN_EMAIL;
+    if (!isCallerAdmin && !verifyAiGrantToken(caller.uid, caller.email, req.body?.grantToken)) {
+      res.status(403).json({
+        error: `AI War Tactician is locked. Request unlock approval from Admin (${ADMIN_EMAIL}).`,
+      });
+      return;
+    }
+
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -218,6 +244,7 @@ async function startServer() {
       });
       return;
     }
+
     const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId : 'VALORIA-1';
     const empireId = typeof req.body?.empireId === 'string' ? req.body.empireId : '';
     const question =
@@ -251,7 +278,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ai/realm-briefing', requireAdminBearer, async (req, res) => {
+  app.post('/api/ai/realm-briefing', requireAdminUser, async (req, res) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -305,7 +332,7 @@ async function startServer() {
     };
     connections.add(conn);
 
-    ws.on('message', (rawData) => {
+    ws.on('message', async (rawData) => {
       const now = Date.now();
       if (now - conn.windowStart > 2000) {
         conn.windowStart = now;
@@ -328,17 +355,39 @@ async function startServer() {
       if (!msg || typeof msg.type !== 'string') return;
 
       if (msg.type === 'room:join') {
-        let claimAdminCitadel = false;
-        if (msg.payload.adminClaimToken) {
-          const exp = adminClaimTokens.get(msg.payload.adminClaimToken);
-          if (exp && Date.now() <= exp) {
-            claimAdminCitadel = true;
-            adminClaimTokens.delete(msg.payload.adminClaimToken);
-          }
+        const rawIdToken = typeof msg.payload?.idToken === 'string' ? msg.payload.idToken.trim() : '';
+        if (!rawIdToken) {
+          sendToSocket(ws, {
+            type: 'error',
+            payload: { message: 'Please sign up or sign in with Google before entering the realm.' },
+          });
+          return;
         }
 
+        let decoded: DecodedIdToken;
+        try {
+          decoded = await firebaseAuth.verifyIdToken(rawIdToken);
+          if (!decoded.email_verified || !decoded.email) {
+            throw new Error('Unverified email');
+          }
+        } catch {
+          sendToSocket(ws, {
+            type: 'error',
+            payload: { message: 'Account verification expired or invalid. Please sign in again.' },
+          });
+          return;
+        }
+
+        const isAdminCaller = decoded.email.toLowerCase() === ADMIN_EMAIL;
+        const claimAdminCitadel = Boolean(msg.payload.claimAdminCitadel && isAdminCaller);
+
         const result = engine.joinRoom({
-          ...msg.payload,
+          roomId: msg.payload.roomId,
+          playerName: msg.payload.playerName,
+          bannerColor: msg.payload.bannerColor,
+          sessionToken: msg.payload.sessionToken,
+          firebaseUid: decoded.uid,
+          savedProfile: msg.payload.savedProfile,
           claimAdminCitadel,
         });
         conn.roomId = result.room.roomId;
@@ -476,7 +525,7 @@ async function startServer() {
     });
   }
 
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Crown & Wyrm server running on http://0.0.0.0:${PORT}`);
   });

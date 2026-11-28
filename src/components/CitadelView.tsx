@@ -113,10 +113,17 @@ export function CitadelView({
     (bId) => filter === 'all' || BUILDING_CONFIGS[bId].district === filter
   );
 
+  const selectBuilding = (bId: BuildingId) => {
+    setSelectedBuilding(bId);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      document.getElementById('citadel-inspector')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   return (
-    <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+    <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-y-auto lg:overflow-hidden">
       {/* Main Inside-Castle City View */}
-      <div className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-5 space-y-4 sm:space-y-5 bg-[#0B0D12]">
+      <div className="lg:flex-1 lg:overflow-y-auto p-3 sm:p-4 md:p-5 space-y-4 sm:space-y-5 bg-[#0B0D12]">
         {/* Top Citadel Control Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -267,7 +274,7 @@ export function CitadelView({
                 <button
                   key={bId}
                   type="button"
-                  onClick={() => setSelectedBuilding(bId)}
+                  onClick={() => selectBuilding(bId)}
                   style={{ left: `${cfg.mapPos.x}%`, top: `${cfg.mapPos.y}%` }}
                   className={`absolute -translate-x-1/2 -translate-y-1/2 group flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-transform duration-150 hover:scale-105 cursor-pointer shadow-lg ${
                     isSelected
@@ -354,7 +361,7 @@ export function CitadelView({
                 <button
                   key={bId}
                   type="button"
-                  onClick={() => setSelectedBuilding(bId)}
+                  onClick={() => selectBuilding(bId)}
                   className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-[#1C2230] border-[#D4AF37]'
@@ -386,7 +393,10 @@ export function CitadelView({
       </div>
 
       {/* Right Contextual Building Inspection Drawer */}
-      <aside className="w-full lg:w-[400px] border-t lg:border-t-0 lg:border-l border-white/10 bg-[#10131B] overflow-y-auto shrink-0">
+      <aside
+        id="citadel-inspector"
+        className="w-full lg:w-[400px] border-t lg:border-t-0 lg:border-l border-white/10 bg-[#10131B] lg:overflow-y-auto shrink-0"
+      >
         <BuildingDrawer
           empire={empire}
           buildingId={selectedBuilding}

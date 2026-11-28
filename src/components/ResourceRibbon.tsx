@@ -23,15 +23,15 @@ export function ResourceRibbon({
   const standingArmy = totalTroops(empire.troops);
 
   return (
-    <div className="bg-[#10131B] border-b border-white/10 px-3 sm:px-4 md:px-8 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[11px] sm:text-xs">
+    <div className="bg-[#10131B] border-b border-white/10 px-3 sm:px-4 md:px-8 py-1.5 sm:py-2 flex items-center justify-between gap-3 text-[11px] sm:text-xs overflow-x-auto no-scrollbar whitespace-nowrap shrink-0">
       {/* Left: Resource Economy Ledger + Scrolls & Crystals */}
-      <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3.5 gap-y-1 text-[#ECE6D8]">
+      <div className="flex items-center gap-x-2.5 sm:gap-x-3.5 text-[#ECE6D8] shrink-0">
         <div className="flex items-baseline gap-1">
           <span className="text-[#989EA9]">Food</span>
           <span className="font-mono-num font-semibold text-[#ECE6D8]">
             {Math.floor(empire.resources.food).toLocaleString()}
           </span>
-          <span className="hidden sm:inline font-mono-num text-[11px] text-[#10B981]">
+          <span className="hidden md:inline font-mono-num text-[11px] text-[#10B981]">
             +{empire.productionRates.food}/s
           </span>
         </div>
@@ -41,7 +41,7 @@ export function ResourceRibbon({
           <span className="font-mono-num font-semibold text-[#ECE6D8]">
             {Math.floor(empire.resources.timber).toLocaleString()}
           </span>
-          <span className="hidden sm:inline font-mono-num text-[11px] text-[#10B981]">
+          <span className="hidden md:inline font-mono-num text-[11px] text-[#10B981]">
             +{empire.productionRates.timber}/s
           </span>
         </div>
@@ -51,7 +51,7 @@ export function ResourceRibbon({
           <span className="font-mono-num font-semibold text-[#ECE6D8]">
             {Math.floor(empire.resources.iron).toLocaleString()}
           </span>
-          <span className="hidden sm:inline font-mono-num text-[11px] text-[#10B981]">
+          <span className="hidden md:inline font-mono-num text-[11px] text-[#10B981]">
             +{empire.productionRates.iron}/s
           </span>
         </div>
@@ -61,7 +61,7 @@ export function ResourceRibbon({
           <span className="font-mono-num font-semibold text-[#D4AF37]">
             {Math.floor(empire.resources.gold).toLocaleString()}
           </span>
-          <span className="hidden sm:inline font-mono-num text-[11px] text-[#D4AF37]/80">
+          <span className="hidden md:inline font-mono-num text-[11px] text-[#D4AF37]/80">
             +{empire.productionRates.gold}/s
           </span>
         </div>
@@ -78,7 +78,7 @@ export function ResourceRibbon({
       </div>
 
       {/* Right: Sync Status, Auto-Pilot, Class, Army, Marches, Power & Audio */}
-      <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1 text-[#989EA9]">
+      <div className="flex items-center gap-x-2.5 sm:gap-x-3 text-[#989EA9] shrink-0">
         {empire.isAdminEmpire && empire.autoPilot && (
           <>
             <span className="inline-flex items-center gap-1 text-[#10B981] font-semibold">
@@ -91,19 +91,21 @@ export function ResourceRibbon({
         {syncedEmail && (
           <>
             <span
-              className="hidden md:inline-flex items-center gap-1 text-[#10B981]"
+              className="hidden lg:inline-flex items-center gap-1 text-[#10B981]"
               title={`Cloud synced to ${syncedEmail}`}
             >
               <CloudCheck className="w-3 h-3" />
               Synced
             </span>
-            <span className="hidden md:inline text-white/20" aria-hidden="true">·</span>
+            <span className="hidden lg:inline text-white/20" aria-hidden="true">·</span>
           </>
         )}
         {empire.empireClass !== 'none' && (
           <>
-            <span className="capitalize text-[#D4AF37] font-medium">{empire.empireClass}</span>
-            <span className="text-white/20" aria-hidden="true">·</span>
+            <span className="hidden sm:inline capitalize text-[#D4AF37] font-medium">
+              {empire.empireClass}
+            </span>
+            <span className="hidden sm:inline text-white/20" aria-hidden="true">·</span>
           </>
         )}
         <span>

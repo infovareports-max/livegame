@@ -3,14 +3,13 @@ import {
   Bot,
   Brain,
   Castle,
+  CheckCircle2,
   Cpu,
   Crown,
   Database,
   Flame,
-  KeyRound,
   Loader2,
   Lock,
-  Mail,
   Play,
   RefreshCw,
   Shield,
@@ -20,11 +19,20 @@ import {
   Swords,
   Users,
   Wrench,
+  XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { listAllSavedProfilesAsAdmin, signInWithGoogleGmail } from '../lib/firebase';
 import {
+  getFreshIdToken,
+  isAdminEmail,
+  listAllAiAccessRequestsAsAdmin,
+  listAllSavedProfilesAsAdmin,
+  updateAiAccessRequestAsAdmin,
+} from '../lib/firebase';
+import {
+  ADMIN_EMAIL,
   AdminEmpireMutation,
+  AiAccessRequestRecord,
   Alliance,
   BattleReport,
   DragonAspect,
@@ -76,32 +84,24 @@ interface AdminOverviewResponse {
 }
 
 interface AdminPanelViewProps {
-  adminToken: string | null;
-  onSetAdminToken: (token: string | null) => void;
   currentRoomId?: string;
   authUser: User | null;
-  onClaimAdminCitadel: (roomId: string, claimToken: string) => void;
-  onClose?: () => void;
+  onClaimAdminCitadel: (roomId: string) => void;
 }
 
 export function AdminPanelView({
-  adminToken,
-  onSetAdminToken,
   currentRoomId,
   authUser,
   onClaimAdminCitadel,
-  onClose,
 }: AdminPanelViewProps) {
-  const [bootstrapRequired, setBootstrapRequired] = useState<boolean | null>(null);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const isVerifiedAdminGmail = Boolean(
+    authUser?.emailVerified && isAdminEmail(authUser?.email)
+  );
 
   const [selectedRoomId, setSelectedRoomId] = useState<string>(currentRoomId || 'VALORIA-1');
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
-  const [subTab, setSubTab] = useState<'live' | 'firestore'>('live');
+  const [subTab, setSubTab] = useState<'live' | 'firestore' | 'ai_requests'>('live');
   const [selectedEmpireId, setSelectedEmpireId] = useState<string>('admin_sovereign');
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [mutating, setMutating] = useState(false);
@@ -124,40 +124,27 @@ export function AdminPanelView({
   const [firestoreLoading, setFirestoreLoading] = useState(false);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (adminToken) return;
-    let active = true;
-    const checkStatus = async () => {
-      try {
-        const res = await fetch('/api/admin/status');
-        if (!res.ok) return;
-        const data = (await res.json()) as { bootstrapRequired: boolean };
-        if (active) setBootstrapRequired(data.bootstrapRequired);
-      } catch {
-        if (active) setBootstrapRequired(false);
-      }
-    };
-    void checkStatus();
-    return () => {
-      active = false;
-    };
-  }, [adminToken]);
+  // AI Unlock Requests Queue
+  const [aiRequests, setAiRequests] = useState<AiAccessRequestRecord[]>([]);
+  const [aiRequestsLoading, setAiRequestsLoading] = useState(false);
+  const [aiRequestsError, setAiRequestsError] = useState<string | null>(null);
+  const [manualUid, setManualUid] = useState('');
+  const [manualEmail, setManualEmail] = useState('');
+  const [manualName, setManualName] = useState('');
 
   const fetchOverview = useCallback(
     async (roomToLoad: string) => {
-      if (!adminToken) return;
+      if (!isVerifiedAdminGmail) return;
+      const idToken = await getFreshIdToken();
+      if (!idToken) return;
       setLoadingOverview(true);
       try {
         const res = await fetch(
           `/api/admin/overview?roomId=${encodeURIComponent(roomToLoad)}`,
           {
-            headers: { Authorization: `Bearer ${adminToken}` },
+            headers: { Authorization: `Bearer ${idToken}` },
           }
         );
-        if (res.status === 401) {
-          onSetAdminToken(null);
-          return;
-        }
         if (!res.ok) return;
         const data = (await res.json()) as AdminOverviewResponse;
         setOverview(data);
@@ -170,21 +157,17 @@ export function AdminPanelView({
         setLoadingOverview(false);
       }
     },
-    [adminToken, onSetAdminToken, selectedEmpireId]
+    [isVerifiedAdminGmail, selectedEmpireId]
   );
 
   useEffect(() => {
-    if (!adminToken) return;
+    if (!isVerifiedAdminGmail) return;
     void fetchOverview(selectedRoomId);
     const timer = setInterval(() => {
       void fetchOverview(selectedRoomId);
     }, 5000);
     return () => clearInterval(timer);
-  }, [adminToken, selectedRoomId, fetchOverview]);
-
-  const isVerifiedAdminGmail = Boolean(
-    authUser?.emailVerified && authUser?.email === 'infovareports@gmail.com'
-  );
+  }, [isVerifiedAdminGmail, selectedRoomId, fetchOverview]);
 
   const loadFirestoreProfiles = useCallback(async () => {
     if (!isVerifiedAdminGmail) {
@@ -201,66 +184,49 @@ export function AdminPanelView({
       setFirestoreError(
         err instanceof Error
           ? err.message
-          : 'Sign in with verified admin Gmail (infovareports@gmail.com) to inspect Firestore accounts.'
+          : `Sign in with verified admin Gmail (${ADMIN_EMAIL}) to inspect Firestore accounts.`
       );
     } finally {
       setFirestoreLoading(false);
     }
   }, [isVerifiedAdminGmail]);
 
-  useEffect(() => {
-    if (adminToken && subTab === 'firestore' && isVerifiedAdminGmail) {
-      void loadFirestoreProfiles();
-    }
-  }, [adminToken, subTab, isVerifiedAdminGmail, loadFirestoreProfiles]);
-
-  const handleAdminGmailSignIn = async () => {
-    setFirestoreError(null);
-    setFirestoreLoading(true);
-    try {
-      await signInWithGoogleGmail();
-    } catch (err) {
-      setFirestoreError(err instanceof Error ? err.message : 'Google Sign-In failed.');
-      setFirestoreLoading(false);
-    }
-  };
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    if (bootstrapRequired && passwordInput !== confirmPasswordInput) {
-      setAuthError('Passwords do not match.');
+  const loadAiRequests = useCallback(async () => {
+    if (!isVerifiedAdminGmail) {
+      setAiRequests([]);
+      setAiRequestsError(null);
       return;
     }
-    setAuthLoading(true);
+    setAiRequestsLoading(true);
+    setAiRequestsError(null);
     try {
-      const endpoint = bootstrapRequired ? '/api/admin/bootstrap' : '/api/admin/login';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      const data = (await res.json()) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Authentication failed.');
-        return;
-      }
-      onSetAdminToken(data.token);
-      setPasswordInput('');
-      setConfirmPasswordInput('');
-    } catch {
-      setAuthError('Unable to reach server.');
+      const rows = await listAllAiAccessRequestsAsAdmin();
+      setAiRequests(rows);
+    } catch (err) {
+      setAiRequestsError(
+        err instanceof Error ? err.message : 'Unable to load AI unlock requests from Firestore.'
+      );
     } finally {
-      setAuthLoading(false);
+      setAiRequestsLoading(false);
     }
-  };
+  }, [isVerifiedAdminGmail]);
+
+  useEffect(() => {
+    if (!isVerifiedAdminGmail) return;
+    if (subTab === 'firestore') {
+      void loadFirestoreProfiles();
+    } else if (subTab === 'ai_requests') {
+      void loadAiRequests();
+    }
+  }, [isVerifiedAdminGmail, subTab, loadFirestoreProfiles, loadAiRequests]);
 
   const applyMutation = async (
     targetEmpireId: string,
     mutation: AdminEmpireMutation,
     label: string
   ) => {
-    if (!adminToken) return;
+    const idToken = await getFreshIdToken();
+    if (!idToken) return;
     setMutating(true);
     setActionMessage(null);
     try {
@@ -268,7 +234,7 @@ export function AdminPanelView({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
+          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
           roomId: selectedRoomId,
@@ -281,10 +247,6 @@ export function AdminPanelView({
         error?: string;
         overview?: AdminOverviewResponse;
       };
-      if (res.status === 401) {
-        onSetAdminToken(null);
-        return;
-      }
       if (!res.ok) {
         setActionMessage(data.error || 'Mutation failed.');
         return;
@@ -298,28 +260,72 @@ export function AdminPanelView({
     }
   };
 
-  const handleClaimAdminCitadel = async () => {
-    if (!adminToken) return;
+  const handleReviewAiRequest = async (
+    record: { uid: string; email: string; displayName: string; reason: string },
+    status: 'approved' | 'rejected'
+  ) => {
+    const idToken = await getFreshIdToken();
+    if (!idToken) return;
     setMutating(true);
+    setAiRequestsError(null);
+    setActionMessage(null);
     try {
-      const res = await fetch('/api/admin/claim-citadel', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      const data = (await res.json()) as { claimToken?: string; error?: string };
-      if (!res.ok || !data.claimToken) {
-        setActionMessage(data.error || 'Could not claim Admin Citadel.');
-        return;
+      let grantToken = '';
+      if (status === 'approved') {
+        const res = await fetch('/api/admin/ai-grant', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            targetUid: record.uid,
+            targetEmail: record.email,
+            status: 'approved',
+          }),
+        });
+        const data = (await res.json()) as { grantToken?: string; error?: string };
+        if (!res.ok || !data.grantToken) {
+          setAiRequestsError(data.error || 'Could not generate signed AI grant token.');
+          return;
+        }
+        grantToken = data.grantToken;
       }
-      onClaimAdminCitadel(selectedRoomId, data.claimToken);
-      onClose?.();
+
+      await updateAiAccessRequestAsAdmin(record, status, grantToken);
+      setActionMessage(
+        `${status === 'approved' ? 'Approved' : 'Rejected'} AI Tactician for ${record.email}`
+      );
+      await loadAiRequests();
+    } catch (err) {
+      setAiRequestsError(
+        err instanceof Error ? err.message : 'Failed to update AI unlock request.'
+      );
     } finally {
       setMutating(false);
     }
   };
 
+  const handleManualAiGrant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualUid.trim() || !manualEmail.trim()) return;
+    await handleReviewAiRequest(
+      {
+        uid: manualUid.trim(),
+        email: manualEmail.trim(),
+        displayName: manualName.trim() || manualEmail.trim().split('@')[0] || 'Sovereign',
+        reason: 'Approved directly via Admin email/UID grant',
+      },
+      'approved'
+    );
+    setManualUid('');
+    setManualEmail('');
+    setManualName('');
+  };
+
   const handleGenerateAiBriefing = async () => {
-    if (!adminToken) return;
+    const idToken = await getFreshIdToken();
+    if (!idToken) return;
     setAiLoading(true);
     setActionMessage(null);
     try {
@@ -327,7 +333,7 @@ export function AdminPanelView({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
+          Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({ roomId: selectedRoomId }),
       });
@@ -344,94 +350,19 @@ export function AdminPanelView({
     }
   };
 
-  if (!adminToken) {
+  if (!isVerifiedAdminGmail) {
     return (
       <div className="flex-1 overflow-y-auto bg-[#0B0D12] p-4 sm:p-8 flex items-center justify-center">
-        <div className="w-full max-w-md bg-[#151A24] border border-[#D4AF37]/35 rounded-xl p-6 shadow-2xl space-y-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/35 text-[#D4AF37]">
-                <Lock className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="font-display text-lg font-bold text-[#ECE6D8]">
-                  {bootstrapRequired ? 'Initialize Admin Password' : 'Admin Command Access'}
-                </h1>
-                <p className="text-xs text-[#989EA9]">
-                  {bootstrapRequired
-                    ? 'Set your server admin password for this session (or configure ADMIN_PASSWORD in Secrets).'
-                    : 'Enter your Admin Password to monitor players, bots & Sovereign Citadel.'}
-                </p>
-              </div>
-            </div>
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="text-xs text-[#989EA9] hover:text-[#ECE6D8] cursor-pointer"
-              >
-                Back
-              </button>
-            )}
+        <div className="w-full max-w-md bg-[#151A24] border border-[#DC2626]/40 rounded-xl p-6 shadow-2xl space-y-3 text-center">
+          <div className="mx-auto w-10 h-10 rounded-lg bg-[#DC2626]/15 border border-[#DC2626]/40 text-[#FCA5A5] flex items-center justify-center">
+            <Lock className="w-5 h-5" />
           </div>
-
-          <form onSubmit={handleAuthSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label htmlFor="admin-password" className="block text-xs font-medium text-[#ECE6D8]">
-                {bootstrapRequired ? 'Create Admin Password' : 'Admin Password'}
-              </label>
-              <input
-                id="admin-password"
-                type="password"
-                required
-                minLength={6}
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder="Enter password..."
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#ECE6D8] focus:outline-none focus:border-[#D4AF37]"
-              />
-            </div>
-
-            {bootstrapRequired && (
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="admin-password-confirm"
-                  className="block text-xs font-medium text-[#ECE6D8]"
-                >
-                  Confirm Admin Password
-                </label>
-                <input
-                  id="admin-password-confirm"
-                  type="password"
-                  required
-                  minLength={6}
-                  value={confirmPasswordInput}
-                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                  placeholder="Re-enter password..."
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#ECE6D8] focus:outline-none focus:border-[#D4AF37]"
-                />
-              </div>
-            )}
-
-            {authError && (
-              <p className="text-xs text-[#FCA5A5] bg-[#DC2626]/15 border border-[#DC2626]/40 px-3 py-2 rounded-lg">
-                {authError}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={authLoading || bootstrapRequired === null}
-              className="w-full py-2.5 px-4 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] disabled:opacity-50 text-[#0B0D12] text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <KeyRound className="w-4 h-4" />
-              {authLoading
-                ? 'Verifying...'
-                : bootstrapRequired
-                  ? 'Set Password & Unlock Panel'
-                  : 'Unlock Admin Command'}
-            </button>
-          </form>
+          <h1 className="font-display text-lg font-bold text-[#ECE6D8]">
+            Restricted Sovereign Command
+          </h1>
+          <p className="text-xs text-[#989EA9] leading-relaxed">
+            Imperial Admin Command is locked exclusively to the verified administrator account ({ADMIN_EMAIL}).
+          </p>
         </div>
       </div>
     );
@@ -442,20 +373,21 @@ export function AdminPanelView({
   const adminCitadel = overview?.empires.find((e) => e.isAdminEmpire) || null;
   const humanCount = overview?.empires.filter((e) => !e.isAI && !e.isAdminEmpire).length ?? 0;
   const aiCount = overview?.empires.filter((e) => e.isAI).length ?? 0;
+  const pendingAiCount = aiRequests.filter((r) => r.status === 'pending').length;
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#0B0D12] p-4 md:p-6 space-y-5">
+    <div className="flex-1 overflow-y-auto bg-[#0B0D12] p-3 sm:p-4 md:p-6 space-y-5">
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/10">
         <div>
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-5 h-5 text-[#D4AF37]" />
-            <h1 className="font-display text-xl md:text-2xl font-bold text-[#ECE6D8]">
+            <h1 className="font-display text-lg sm:text-xl md:text-2xl font-bold text-[#ECE6D8]">
               Imperial Admin Command Center
             </h1>
           </div>
           <p className="text-xs text-[#989EA9] mt-0.5">
-            Monitor live players, AI warlords, Firestore profiles, and control the Sovereign Admin Citadel.
+            Authenticated as {authUser?.email} — manage live realms, Firestore accounts, and AI unlock approvals.
           </p>
         </div>
 
@@ -484,22 +416,13 @@ export function AdminPanelView({
           </button>
           <button
             type="button"
-            onClick={() => void handleClaimAdminCitadel()}
+            onClick={() => onClaimAdminCitadel(selectedRoomId)}
             disabled={mutating}
             className="px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] text-[#0B0D12] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
             <Crown className="w-3.5 h-3.5" />
             Play Admin Citadel
           </button>
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-2 rounded-lg bg-[#151A24] border border-white/15 text-xs text-[#989EA9] hover:text-[#ECE6D8] cursor-pointer"
-            >
-              Return to Lobby
-            </button>
-          )}
         </div>
       </div>
 
@@ -644,10 +567,10 @@ export function AdminPanelView({
 
       {/* Main Two-Column Monitor + Manipulation Workbench */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        {/* Left: Live Empires & Firestore Database Switcher */}
+        {/* Left: Live Empires, Firestore Accounts & AI Unlock Requests */}
         <div className="xl:col-span-7 bg-[#151A24] border border-white/10 rounded-xl overflow-hidden flex flex-col">
           <div className="px-4 py-3 bg-[#10131B] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSubTab('live')}
@@ -657,7 +580,7 @@ export function AdminPanelView({
                     : 'bg-[#151A24] text-[#989EA9] hover:text-[#ECE6D8]'
                 }`}
               >
-                Live Empires &amp; Bots ({overview?.empires.length ?? 0})
+                Live Empires ({overview?.empires.length ?? 0})
               </button>
               <button
                 type="button"
@@ -671,13 +594,22 @@ export function AdminPanelView({
                 <Database className="w-3.5 h-3.5" />
                 Firestore Accounts
               </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('ai_requests')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                  subTab === 'ai_requests'
+                    ? 'bg-[#38BDF8] text-[#0B0D12]'
+                    : 'bg-[#151A24] text-[#989EA9] hover:text-[#ECE6D8]'
+                }`}
+              >
+                <Brain className="w-3.5 h-3.5" />
+                AI Unlock Requests {pendingAiCount > 0 ? `(${pendingAiCount})` : ''}
+              </button>
             </div>
-            {authUser?.email && (
-              <span className="text-[11px] text-[#989EA9]">Gmail: {authUser.email}</span>
-            )}
           </div>
 
-          {subTab === 'live' ? (
+          {subTab === 'live' && (
             <div className="divide-y divide-white/10 max-h-[540px] overflow-y-auto">
               {(overview?.empires || []).map((emp) => {
                 const selected = selectedEmpire?.id === emp.id;
@@ -734,86 +666,199 @@ export function AdminPanelView({
                 );
               })}
             </div>
-          ) : (
+          )}
+
+          {subTab === 'firestore' && (
             <div className="p-4 space-y-3 max-h-[540px] overflow-y-auto">
-              {!isVerifiedAdminGmail ? (
-                <div className="p-4 rounded-xl bg-[#0B0D12] border border-[#D4AF37]/30 space-y-3">
-                  <div className="space-y-1">
-                    <div className="text-xs font-semibold text-[#ECE6D8]">
-                      Admin Gmail Verification Required for Cloud Profiles
-                    </div>
-                    <p className="text-xs text-[#989EA9] leading-relaxed">
-                      {authUser?.email
-                        ? `Signed in as ${authUser.email}. Only the verified admin Gmail (infovareports@gmail.com) can list all player profiles in Firestore.`
-                        : 'Sign in with your verified admin Gmail (infovareports@gmail.com) to inspect saved player profiles stored in Firestore.'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={firestoreLoading}
-                    onClick={() => void handleAdminGmailSignIn()}
-                    className="px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#F0CF65] disabled:opacity-50 text-[#0B0D12] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    {authUser ? 'Switch to Admin Gmail' : 'Sign in with Admin Gmail'}
-                  </button>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#10B981] font-medium">
+                  Verified Admin Session ({authUser?.email})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadFirestoreProfiles()}
+                  className="px-2.5 py-1 rounded bg-[#0B0D12] border border-white/15 text-[11px] text-[#ECE6D8] hover:border-[#D4AF37] flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${firestoreLoading ? 'animate-spin' : ''}`} />
+                  Reload
+                </button>
+              </div>
+              {firestoreLoading && (
+                <p className="text-xs text-[#989EA9] flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Querying Firestore playerProfiles...
+                </p>
+              )}
+              {firestoreError && (
+                <div className="p-3 rounded-lg bg-[#DC2626]/15 border border-[#DC2626]/40 text-xs text-[#FCA5A5]">
+                  {firestoreError}
                 </div>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-[#10B981] font-medium">
-                      Verified Admin Session ({authUser?.email})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void loadFirestoreProfiles()}
-                      className="px-2.5 py-1 rounded bg-[#0B0D12] border border-white/15 text-[11px] text-[#ECE6D8] hover:border-[#D4AF37] flex items-center gap-1 cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${firestoreLoading ? 'animate-spin' : ''}`} />
-                      Reload
-                    </button>
-                  </div>
-                  {firestoreLoading && (
-                    <p className="text-xs text-[#989EA9] flex items-center gap-2">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Querying Firestore playerProfiles...
-                    </p>
-                  )}
-                  {firestoreError && (
-                    <div className="p-3 rounded-lg bg-[#DC2626]/15 border border-[#DC2626]/40 text-xs text-[#FCA5A5]">
-                      {firestoreError}
-                    </div>
-                  )}
-                  {!firestoreLoading && !firestoreError && firestoreProfiles.length === 0 && (
-                    <p className="text-xs text-[#989EA9]">
-                      No cloud-saved player profiles recorded yet. Players who sign in with Gmail in the lobby appear here automatically.
-                    </p>
-                  )}
-                  {firestoreProfiles.map((p) => (
+              )}
+              {!firestoreLoading && !firestoreError && firestoreProfiles.length === 0 && (
+                <p className="text-xs text-[#989EA9]">
+                  No cloud-saved player profiles recorded yet. Players who sign up with Gmail appear here once they enter a realm.
+                </p>
+              )}
+              {firestoreProfiles.map((p) => (
                 <div
                   key={p.uid}
                   className="p-3 rounded-lg bg-[#0B0D12] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
-                  <div>
-                    <div className="font-semibold text-[#ECE6D8]">{p.displayName}</div>
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[#ECE6D8] truncate">{p.displayName}</div>
                     <div className="text-[11px] font-mono-num text-[#989EA9]">
                       Room {p.roomId} · Keep Lv.{p.keepLevel} · Wyrm T{p.dragonLevel} ·{' '}
                       {p.unlockedHeroes.length}/9 Heroes
+                    </div>
+                    <div className="text-[10px] font-mono-num text-[#989EA9]/80 truncate">
+                      UID: {p.uid}
                     </div>
                   </div>
                   <div className="text-right font-mono-num">
                     <div className="text-[#D4AF37] font-semibold">
                       {p.powerScore.toLocaleString()} Power
                     </div>
-                      <div className="text-[11px] text-[#989EA9]">
-                        {Math.floor(p.resources.gold).toLocaleString()} Gold ·{' '}
-                        {totalTroops(p.troops).toLocaleString()} Troops
-                      </div>
+                    <div className="text-[11px] text-[#989EA9]">
+                      {Math.floor(p.resources.gold).toLocaleString()} Gold ·{' '}
+                      {totalTroops(p.troops).toLocaleString()} Troops
                     </div>
                   </div>
-                  ))}
-                </>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {subTab === 'ai_requests' && (
+            <div className="p-4 space-y-4 max-h-[540px] overflow-y-auto">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#ECE6D8]">
+                  Player AI Tactician Requests
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadAiRequests()}
+                  className="px-2.5 py-1 rounded bg-[#0B0D12] border border-white/15 text-[11px] text-[#ECE6D8] hover:border-[#38BDF8] flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${aiRequestsLoading ? 'animate-spin' : ''}`} />
+                  Reload
+                </button>
+              </div>
+
+              {aiRequestsError && (
+                <div className="p-3 rounded-lg bg-[#DC2626]/15 border border-[#DC2626]/40 text-xs text-[#FCA5A5]">
+                  {aiRequestsError}
+                </div>
               )}
+
+              {aiRequestsLoading && (
+                <p className="text-xs text-[#989EA9] flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Loading AI unlock requests...
+                </p>
+              )}
+
+              {!aiRequestsLoading && aiRequests.length === 0 && (
+                <p className="text-xs text-[#989EA9]">
+                  No AI unlock requests submitted yet. Players can request access inside the AI Tactician modal or email {ADMIN_EMAIL}.
+                </p>
+              )}
+
+              <div className="space-y-2.5">
+                {aiRequests.map((req) => (
+                  <div
+                    key={req.uid}
+                    className="p-3 rounded-lg bg-[#0B0D12] border border-white/10 space-y-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#ECE6D8] truncate">
+                          {req.displayName}{' '}
+                          <span className="text-[#989EA9] font-normal">({req.email})</span>
+                        </div>
+                        <div className="text-[10px] font-mono-num text-[#989EA9]">
+                          UID: {req.uid}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          req.status === 'approved'
+                            ? 'bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/35'
+                            : req.status === 'rejected'
+                              ? 'bg-[#DC2626]/15 text-[#FCA5A5] border border-[#DC2626]/35'
+                              : 'bg-[#F59E0B]/15 text-[#FCD34D] border border-[#F59E0B]/35'
+                        }`}
+                      >
+                        {req.status}
+                      </span>
+                    </div>
+                    {req.reason && (
+                      <p className="text-[11px] text-[#989EA9] italic">&ldquo;{req.reason}&rdquo;</p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={mutating || req.status === 'approved'}
+                        onClick={() => void handleReviewAiRequest(req, 'approved')}
+                        className="px-3 py-1.5 rounded bg-[#10B981] hover:bg-[#059669] disabled:opacity-40 text-[#0B0D12] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Approve &amp; Issue Token
+                      </button>
+                      <button
+                        type="button"
+                        disabled={mutating || req.status === 'rejected'}
+                        onClick={() => void handleReviewAiRequest(req, 'rejected')}
+                        className="px-3 py-1.5 rounded bg-[#DC2626]/20 hover:bg-[#DC2626]/35 disabled:opacity-40 border border-[#DC2626]/40 text-[#FCA5A5] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        Reject / Revoke
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Direct Email / UID Grant Form */}
+              <form
+                onSubmit={(e) => void handleManualAiGrant(e)}
+                className="p-3 rounded-xl bg-[#0B0D12] border border-[#38BDF8]/30 space-y-2.5"
+              >
+                <div className="text-xs font-semibold text-[#38BDF8]">
+                  Direct Unlock by User UID &amp; Gmail (From Email Requests)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  <input
+                    type="text"
+                    required
+                    value={manualUid}
+                    onChange={(e) => setManualUid(e.target.value)}
+                    placeholder="User UID"
+                    className="px-2.5 py-2 rounded bg-[#151A24] border border-white/10 font-mono-num text-[#ECE6D8]"
+                  />
+                  <input
+                    type="email"
+                    required
+                    value={manualEmail}
+                    onChange={(e) => setManualEmail(e.target.value)}
+                    placeholder="Player Gmail"
+                    className="px-2.5 py-2 rounded bg-[#151A24] border border-white/10 text-[#ECE6D8]"
+                  />
+                  <input
+                    type="text"
+                    value={manualName}
+                    onChange={(e) => setManualName(e.target.value)}
+                    placeholder="Sovereign Name (optional)"
+                    className="px-2.5 py-2 rounded bg-[#151A24] border border-white/10 text-[#ECE6D8]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={mutating}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#38BDF8] hover:bg-[#7DD3FC] text-[#0B0D12] text-xs font-semibold cursor-pointer"
+                >
+                  Grant AI Access Directly
+                </button>
+              </form>
             </div>
           )}
         </div>
