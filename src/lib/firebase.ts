@@ -99,6 +99,19 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function formatFirestoreSyncError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  try {
+    const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+    if (parsed && typeof parsed.error === 'string' && parsed.error.length > 0) {
+      return parsed.error.slice(0, 180);
+    }
+  } catch {
+    // Not JSON-wrapped
+  }
+  return raw.slice(0, 180) || 'Unable to sync empire profile to Firestore';
+}
+
 async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -183,12 +196,32 @@ function sanitizeBuildingLayout(raw: unknown): Record<string, CitadelSlotCoord> 
   return out;
 }
 
+function safeInt(
+  value: unknown,
+  fallback = 0,
+  min = 0,
+  max = Number.MAX_SAFE_INTEGER
+): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function safeNum(value: unknown, fallback = 0, min = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, n);
+}
+
 function sanitizeDailyQuests(raw: unknown): DailyQuestProgress {
   const today = getDailyDateKey();
   const base = createDefaultDailyQuests(today);
   if (!raw || typeof raw !== 'object') return base;
   const src = raw as Record<string, unknown>;
-  const dateKey = typeof src.dateKey === 'string' && src.dateKey.length >= 8 ? src.dateKey.slice(0, 16) : '';
+  const dateKey =
+    typeof src.dateKey === 'string' && src.dateKey.trim().length >= 8
+      ? src.dateKey.trim().slice(0, 16)
+      : '';
   if (dateKey !== today) {
     return base;
   }
@@ -197,12 +230,12 @@ function sanitizeDailyQuests(raw: unknown): DailyQuestProgress {
     : [];
   return {
     dateKey: today,
-    upgradesCompleted: Math.max(0, Math.floor(Number(src.upgradesCompleted || 0))),
-    troopsTrained: Math.max(0, Math.floor(Number(src.troopsTrained || 0))),
-    marchesSent: Math.max(0, Math.floor(Number(src.marchesSent || 0))),
-    resourcesGathered: Math.max(0, Math.floor(Number(src.resourcesGathered || 0))),
-    bossOrPvpBattles: Math.max(0, Math.floor(Number(src.bossOrPvpBattles || 0))),
-    tradeActions: Math.max(0, Math.floor(Number(src.tradeActions || 0))),
+    upgradesCompleted: safeInt(src.upgradesCompleted, 0, 0),
+    troopsTrained: safeInt(src.troopsTrained, 0, 0),
+    marchesSent: safeInt(src.marchesSent, 0, 0),
+    resourcesGathered: safeInt(src.resourcesGathered, 0, 0),
+    bossOrPvpBattles: safeInt(src.bossOrPvpBattles, 0, 0),
+    tradeActions: safeInt(src.tradeActions, 0, 0),
     claimedIds: claimed,
   };
 }
@@ -296,80 +329,99 @@ export function empireToSavedProfile(
   empire: Empire
 ): SavedProfilePayload {
   const buildingLevels: Record<string, number> = {};
-  for (const [k, b] of Object.entries(empire.buildings)) {
-    buildingLevels[k] = Math.max(1, Math.min(25, Math.floor(b.level)));
+  for (const [k, b] of Object.entries(empire.buildings || {}).slice(0, 20)) {
+    buildingLevels[k] = safeInt(b?.level, 1, 1, 25);
   }
   const buildingLayout = sanitizeBuildingLayout(empire.buildingLayout);
   const researchLevels: Record<string, number> = {};
-  for (const [k, lvl] of Object.entries(empire.research)) {
-    researchLevels[k] = Math.max(0, Math.min(10, Math.floor(lvl)));
+  for (const [k, lvl] of Object.entries(empire.research || {}).slice(0, 12)) {
+    researchLevels[k] = safeInt(lvl, 0, 0, 10);
   }
-  const unlockedHeroes = (Object.keys(empire.heroes) as HeroId[])
+  const unlockedHeroes = (Object.keys(empire.heroes || {}) as HeroId[])
     .filter((id) => empire.heroes[id]?.unlocked)
     .slice(0, 9);
 
+  const cleanDisplayName =
+    String(empire.name || '').trim().slice(0, 30) || 'Sovereign Lord';
+  const rawBanner = String(empire.bannerColor || '').trim().slice(0, 16);
+  const cleanBannerColor = rawBanner.length >= 4 ? rawBanner : '#D4AF37';
+  const cleanRoomId =
+    String(roomId || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]/g, '')
+      .slice(0, 24) || 'VALORIA-1';
+  const cleanEmpireClass =
+    empire.empireClass === 'farmer' ||
+    empire.empireClass === 'raider' ||
+    empire.empireClass === 'trader'
+      ? empire.empireClass
+      : 'none';
+  const cleanDragonAspect = empire.dragon?.aspect === 'ice' ? 'ice' : 'fire';
+
   return {
     uid,
-    displayName: empire.name.slice(0, 30) || 'Sovereign Lord',
-    bannerColor: empire.bannerColor.slice(0, 16) || '#D4AF37',
-    roomId: roomId.replace(/[^A-Z0-9-]/g, '').slice(0, 24) || 'VALORIA-1',
-    empireClass: empire.empireClass,
-    mapX: Math.max(0, Math.min(999, Math.floor(empire.x))),
-    mapY: Math.max(0, Math.min(999, Math.floor(empire.y))),
-    keepLevel: Math.max(1, Math.min(25, Math.floor(empire.buildings.keep.level))),
-    powerScore: Math.max(0, Math.floor(empire.powerScore)),
-    kills: Math.max(0, Math.floor(empire.kills)),
-    diamonds: Math.max(0, Math.min(10000000, Math.floor(empire.diamonds))),
+    displayName: cleanDisplayName,
+    bannerColor: cleanBannerColor,
+    roomId: cleanRoomId,
+    empireClass: cleanEmpireClass,
+    mapX: safeInt(empire.x, 500, 0, 999),
+    mapY: safeInt(empire.y, 500, 0, 999),
+    keepLevel: safeInt(empire.buildings?.keep?.level, 1, 1, 25),
+    powerScore: safeInt(empire.powerScore, 0, 0),
+    kills: safeInt(empire.kills, 0, 0),
+    diamonds: safeInt(empire.diamonds, STARTING_DIAMONDS, 0, 10000000),
     starterDiamondsGranted: true,
-    shieldUntil: Math.max(0, Math.floor(empire.shieldUntil)),
-    scrolls: Math.max(0, Math.floor(empire.scrolls)),
-    crystals: Math.max(0, Math.floor(empire.crystals)),
-    medals: Math.max(0, Math.floor(empire.medals)),
-    relicShards: Math.max(0, Math.floor(empire.relicShards)),
-    honorPoints: Math.max(0, Math.floor(empire.honorPoints)),
-    bossDamageTotal: Math.max(0, Math.floor(empire.bossDamageTotal)),
-    dragonLevel: Math.max(1, Math.min(15, Math.floor(empire.dragon.level))),
-    dragonAspect: empire.dragon.aspect,
+    shieldUntil: safeInt(empire.shieldUntil, 0, 0),
+    scrolls: safeInt(empire.scrolls, 0, 0),
+    crystals: safeInt(empire.crystals, 0, 0),
+    medals: safeInt(empire.medals, 0, 0),
+    relicShards: safeInt(empire.relicShards, 0, 0),
+    honorPoints: safeInt(empire.honorPoints, 0, 0),
+    bossDamageTotal: safeInt(empire.bossDamageTotal, 0, 0),
+    dragonLevel: safeInt(empire.dragon?.level, 1, 1, 15),
+    dragonAspect: cleanDragonAspect,
     resources: {
-      food: Math.max(0, Math.round(empire.resources.food)),
-      timber: Math.max(0, Math.round(empire.resources.timber)),
-      iron: Math.max(0, Math.round(empire.resources.iron)),
-      gold: Math.max(0, Math.round(empire.resources.gold)),
+      food: Math.round(safeNum(empire.resources?.food, 0, 0)),
+      timber: Math.round(safeNum(empire.resources?.timber, 0, 0)),
+      iron: Math.round(safeNum(empire.resources?.iron, 0, 0)),
+      gold: Math.round(safeNum(empire.resources?.gold, 0, 0)),
     },
     troops: {
-      infantry: Math.max(0, Math.floor(empire.troops.infantry)),
-      cavalry: Math.max(0, Math.floor(empire.troops.cavalry)),
-      archers: Math.max(0, Math.floor(empire.troops.archers)),
-      siege: Math.max(0, Math.floor(empire.troops.siege)),
+      infantry: safeInt(empire.troops?.infantry, 0, 0),
+      cavalry: safeInt(empire.troops?.cavalry, 0, 0),
+      archers: safeInt(empire.troops?.archers, 0, 0),
+      siege: safeInt(empire.troops?.siege, 0, 0),
     },
     woundedTroops: {
-      infantry: Math.max(0, Math.floor(empire.woundedTroops.infantry)),
-      cavalry: Math.max(0, Math.floor(empire.woundedTroops.cavalry)),
-      archers: Math.max(0, Math.floor(empire.woundedTroops.archers)),
-      siege: Math.max(0, Math.floor(empire.woundedTroops.siege)),
+      infantry: safeInt(empire.woundedTroops?.infantry, 0, 0),
+      cavalry: safeInt(empire.woundedTroops?.cavalry, 0, 0),
+      archers: safeInt(empire.woundedTroops?.archers, 0, 0),
+      siege: safeInt(empire.woundedTroops?.siege, 0, 0),
     },
     wallTraps: {
-      caltrops: Math.max(0, Math.floor(empire.wallTraps.caltrops)),
-      fireOil: Math.max(0, Math.floor(empire.wallTraps.fireOil)),
-      ballistae: Math.max(0, Math.floor(empire.wallTraps.ballistae)),
+      caltrops: safeInt(empire.wallTraps?.caltrops, 0, 0),
+      fireOil: safeInt(empire.wallTraps?.fireOil, 0, 0),
+      ballistae: safeInt(empire.wallTraps?.ballistae, 0, 0),
     },
     inventory: {
-      targetedTeleports: Math.max(0, Math.floor(empire.inventory.targetedTeleports)),
-      randomTeleports: Math.max(0, Math.floor(empire.inventory.randomTeleports)),
-      shields8h: Math.max(0, Math.floor(empire.inventory.shields8h)),
-      shields24h: Math.max(0, Math.floor(empire.inventory.shields24h)),
-      speedups: Math.max(0, Math.floor(empire.inventory.speedups)),
+      targetedTeleports: safeInt(empire.inventory?.targetedTeleports, 0, 0),
+      randomTeleports: safeInt(empire.inventory?.randomTeleports, 0, 0),
+      shields8h: safeInt(empire.inventory?.shields8h, 0, 0),
+      shields24h: safeInt(empire.inventory?.shields24h, 0, 0),
+      speedups: safeInt(empire.inventory?.speedups, 0, 0),
     },
     forgedGear: {
-      weaponLevel: Math.max(0, Math.min(10, Math.floor(empire.forgedGear.weaponLevel))),
-      armorLevel: Math.max(0, Math.min(10, Math.floor(empire.forgedGear.armorLevel))),
-      relicLevel: Math.max(0, Math.min(10, Math.floor(empire.forgedGear.relicLevel))),
+      weaponLevel: safeInt(empire.forgedGear?.weaponLevel, 0, 0, 10),
+      armorLevel: safeInt(empire.forgedGear?.armorLevel, 0, 0, 10),
+      relicLevel: safeInt(empire.forgedGear?.relicLevel, 0, 0, 10),
     },
     buildingLevels,
     buildingLayout,
     researchLevels,
     unlockedHeroes,
-    claimedQuests: empire.claimedQuests.slice(0, 20),
+    claimedQuests: Array.isArray(empire.claimedQuests)
+      ? empire.claimedQuests.filter((q): q is string => typeof q === 'string').slice(0, 20)
+      : [],
     dailyQuests: sanitizeDailyQuests(empire.dailyQuests),
   };
 }
@@ -386,6 +438,10 @@ export async function loadSavedPlayerProfile(uid: string): Promise<SavedProfileP
   }
 }
 
+// Serialize concurrent Firestore profile saves per UID so overlapping flushes
+// never race getDoc() + setDoc(createdAt: serverTimestamp()).
+const saveQueueByUid = new Map<string, Promise<void>>();
+
 export async function saveEmpireProfileToFirestore(
   uid: string,
   roomId: string,
@@ -394,26 +450,50 @@ export async function saveEmpireProfileToFirestore(
   if (!uid || !auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
     return;
   }
-  const path = `playerProfiles/${uid}`;
-  const ref = doc(db, 'playerProfiles', uid);
-  const payload = empireToSavedProfile(uid, roomId, empire);
 
+  const prev = saveQueueByUid.get(uid) ?? Promise.resolve();
+  const run = prev
+    .catch(() => {
+      // Previous write error must not block subsequent saves
+    })
+    .then(async () => {
+      const path = `playerProfiles/${uid}`;
+      const ref = doc(db, 'playerProfiles', uid);
+      const payload = empireToSavedProfile(uid, roomId, empire);
+
+      try {
+        const existing = await getDoc(ref);
+        const existingData = existing.exists() ? existing.data() : null;
+        const hasValidCreatedAt = Boolean(
+          existingData?.createdAt &&
+            typeof (existingData.createdAt as { toMillis?: unknown }).toMillis === 'function'
+        );
+        const hasValidUid = existingData?.uid === uid;
+
+        if (!existing.exists() || !hasValidCreatedAt || !hasValidUid) {
+          await setDoc(ref, {
+            ...payload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(ref, {
+            ...payload,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
+      }
+    });
+
+  saveQueueByUid.set(uid, run);
   try {
-    const existing = await getDoc(ref);
-    if (!existing.exists()) {
-      await setDoc(ref, {
-        ...payload,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        ...payload,
-        updatedAt: serverTimestamp(),
-      });
+    await run;
+  } finally {
+    if (saveQueueByUid.get(uid) === run) {
+      saveQueueByUid.delete(uid);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 

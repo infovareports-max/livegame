@@ -626,8 +626,8 @@ export function createCitadelBuildingHandle(
     mill.position.set(-0.2, 0.9, -0.15);
     mill.castShadow = true;
     group.add(mill);
-    const saw = new THREE.Mesh(realmGeos.wheelCylinder, mats.marble);
-    saw.scale.set(1.4, 1.4, 1.4);
+    const saw = new THREE.Mesh(realmGeos.wheelSpoked, mats.marble);
+    saw.scale.set(1.65, 1.65, 1.65);
     saw.position.set(0.78, 0.95, 0.3);
     group.add(saw);
     rotator = saw;

@@ -43,9 +43,19 @@ import {
 import { MarchComposerModal } from './MarchComposerModal';
 import { ResilientImage } from './ResilientImage';
 import {
+  createDetailGroundTextures,
+  createDisplacedTerrainGeometry,
+  distanceToImperialRoad,
+  riverFactorAt,
+  terrainHeightAt,
+  WATER_LEVEL,
+} from './world3d/terrainUtils';
+import {
   createNameplateSprite,
   createRealmMaterials,
-  createRealmTerrainTexture,
+  createSkyDome,
+  createWaterMaterial,
+  createWindGrassMaterial,
   detectSoftwareGl,
 } from './world3d/threeMaterials';
 import {
@@ -216,8 +226,11 @@ export function WorldMapCanvas({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0a0e17);
-    scene.fog = new THREE.FogExp2(0x0a0e17, 0.0024);
+    scene.background = new THREE.Color(0x1b2b3d);
+    scene.fog = new THREE.FogExp2(0x283a4e, 0.00165);
+
+    const skyDome = createSkyDome();
+    scene.add(skyDome.mesh);
 
     // Studio Environment Map (RoomEnvironment)
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -229,32 +242,33 @@ export function WorldMapCanvas({
     const height = container.clientHeight || 600;
     renderer.setSize(width, height, false);
 
-    const camera = new THREE.PerspectiveCamera(44, width / height, 1.5, 900);
+    const camera = new THREE.PerspectiveCamera(44, width / height, 1.5, 1600);
     const startX = playerEmpireRef.current.x;
     const startZ = playerEmpireRef.current.y;
-    camera.position.set(startX, 58, startZ + 56);
+    const startY = terrainHeightAt(startX, startZ);
+    camera.position.set(startX, startY + 56, startZ + 54);
 
     const controls = new MapControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
     controls.screenSpacePanning = false;
-    controls.minDistance = 22;
+    controls.minDistance = 20;
     controls.maxDistance = 260;
     controls.minPolarAngle = Math.PI * 0.14;
     controls.maxPolarAngle = Math.PI * 0.42;
-    controls.target.set(startX, 0, startZ);
+    controls.target.set(startX, startY, startZ);
     controls.update();
 
     controls.addEventListener('start', () => {
       flyTargetRef.current = null;
     });
 
-    // Warm/Cool Studio Lighting Rig
-    const hemiLight = new THREE.HemisphereLight(0x88b4e6, 0x1d1a14, 0.92);
+    // Warm Golden-Hour Sunlight + Lush Sky/Earth Hemisphere Rig
+    const hemiLight = new THREE.HemisphereLight(0xaad0ff, 0x2f4328, 1.08);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.1);
-    keyLight.position.set(THRONE_COORD + 180, 240, THRONE_COORD + 140);
+    const keyLight = new THREE.DirectionalLight(0xffeacc, 2.35);
+    keyLight.position.set(THRONE_COORD + 220, 260, THRONE_COORD + 180);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
       keyLight.shadow.mapSize.set(1024, 1024);
@@ -267,64 +281,80 @@ export function WorldMapCanvas({
     }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.75);
-    rimLight.position.set(THRONE_COORD - 220, 120, THRONE_COORD - 180);
+    const rimLight = new THREE.DirectionalLight(0x7cc4ff, 0.72);
+    rimLight.position.set(THRONE_COORD - 220, 140, THRONE_COORD - 180);
     scene.add(rimLight);
 
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const geos = createSharedRealmGeometries();
-    const mats = createRealmMaterials(isSoftwareGl);
+    const mats = createRealmMaterials(isSoftwareGl, maxAniso);
+    const shaderTimeUniform = { value: 0 };
 
-    // Outer Borderlands Ground + Playable 1000 x 1000 Terrain
-    const outerGroundGeo = new THREE.PlaneGeometry(2400, 2400);
+    // Outer Horizon Borderlands + 1000x1000 High-Res Displaced Heightfield Terrain
+    const outerGroundGeo = new THREE.PlaneGeometry(2800, 2800);
     outerGroundGeo.rotateX(-Math.PI / 2);
     const outerGroundMat = new THREE.MeshStandardMaterial({
-      color: 0x0c1119,
+      color: 0x1a2824,
       roughness: 0.96,
       metalness: 0.02,
     });
     const outerGround = new THREE.Mesh(outerGroundGeo, outerGroundMat);
-    outerGround.position.set(THRONE_COORD, -0.04, THRONE_COORD);
+    outerGround.position.set(THRONE_COORD, -0.6, THRONE_COORD);
     outerGround.receiveShadow = true;
     scene.add(outerGround);
 
-    const terrainTex = createRealmTerrainTexture(renderer.capabilities.getMaxAnisotropy());
-    const realmPlaneGeo = new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE);
-    realmPlaneGeo.rotateX(-Math.PI / 2);
+    const { albedoMap: groundAlbedo, bumpMap: groundBump } = createDetailGroundTextures(maxAniso);
+    const realmPlaneGeo = createDisplacedTerrainGeometry(224);
     const realmPlaneMat = new THREE.MeshStandardMaterial({
-      map: terrainTex,
-      roughness: 0.9,
-      metalness: 0.06,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+      map: groundAlbedo,
+      bumpMap: groundBump,
+      bumpScale: 0.18,
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.04,
     });
     const realmPlane = new THREE.Mesh(realmPlaneGeo, realmPlaneMat);
     realmPlane.position.set(THRONE_COORD - 0.5, 0, THRONE_COORD - 0.5);
     realmPlane.receiveShadow = true;
+    realmPlane.layers.enable(1);
     scene.add(realmPlane);
 
-    // Instanced Natural Mountain Ring & Biome Foliage (Zero rectangular indoor walls!)
-    const mountainGeo = new THREE.ConeGeometry(16, 34, 6);
+    // Animated Shimmering Rivers Surface Plane
+    const waterGeo = new THREE.PlaneGeometry(MAP_SIZE, MAP_SIZE, 96, 96);
+    waterGeo.rotateX(-Math.PI / 2);
+    const waterMat = createWaterMaterial(shaderTimeUniform);
+    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    waterMesh.position.set(THRONE_COORD - 0.5, WATER_LEVEL, THRONE_COORD - 0.5);
+    scene.add(waterMesh);
+
+    // Rugged Natural Mountain Ring Perimeter (Zero boxy walls!)
     const mountainMat = new THREE.MeshStandardMaterial({
-      color: 0x333c4c,
-      roughness: 0.92,
-      metalness: 0.08,
+      color: 0xffffff,
+      roughness: 0.9,
+      metalness: 0.06,
+      flatShading: true,
     });
-    const mountainCount = 160;
-    const mountainInst = new THREE.InstancedMesh(mountainGeo, mountainMat, mountainCount);
+    const mountainCount = 220;
+    const mountainInst = new THREE.InstancedMesh(geos.mountainPeak, mountainMat, mountainCount);
     for (let i = 0; i < mountainCount; i++) {
       const ang = (i / mountainCount) * Math.PI * 2;
-      const rad = 520 + ((i * 37) % 85);
+      const rad = 528 + ((i * 41) % 115);
       const px = THRONE_COORD + Math.cos(ang) * rad;
       const pz = THRONE_COORD + Math.sin(ang) * rad;
-      const sc = 0.8 + ((i * 19) % 10) * 0.08;
-      _euler.set(0, ang, 0);
+      const sc = 0.85 + ((i * 19) % 12) * 0.09;
+      const hScale = sc * (0.85 + (i % 4) * 0.25);
+      _euler.set(0, ang + i * 0.7, 0);
       _quat.setFromEuler(_euler);
-      _scale.set(sc, sc * (0.9 + (i % 3) * 0.25), sc);
-      _vec3A.set(px, 14 * sc, pz);
+      _scale.set(sc * 1.15, hScale, sc * 1.15);
+      _vec3A.set(px, 14.5 * hScale, pz);
       _mat4.compose(_vec3A, _quat, _scale);
       mountainInst.setMatrixAt(i, _mat4);
-      _color.setHex(i % 2 === 0 ? 0x2c3444 : 0x3e495c);
+      const northness = Math.max(0, 1 - pz / 620);
+      _color.setRGB(
+        0.26 + northness * 0.22,
+        0.3 + northness * 0.23,
+        0.35 + northness * 0.25
+      );
       mountainInst.setColorAt(i, _color);
     }
     mountainInst.instanceMatrix.needsUpdate = true;
@@ -332,38 +362,152 @@ export function WorldMapCanvas({
     mountainInst.computeBoundingSphere();
     scene.add(mountainInst);
 
-    // Instanced Ambient Biome Trees across the 1000 x 1000 terrain
-    const treeCount = 340;
-    const ambientTreeMat = new THREE.MeshStandardMaterial({
-      color: 0x1b4d3e,
-      roughness: 0.85,
-      metalness: 0.04,
+    // Instanced Multi-Part Biome Trees (Trunk + Tiered Boughs)
+    const treeMax = 920;
+    const treeTrunkMat = new THREE.MeshStandardMaterial({
+      color: 0x5c3c22,
+      roughness: 0.9,
+      metalness: 0.03,
     });
-    const treeInst = new THREE.InstancedMesh(geos.treeCone, ambientTreeMat, treeCount);
+    const treeCanopyMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.8,
+      metalness: 0.02,
+    });
+    const trunkInst = new THREE.InstancedMesh(geos.treeTrunk, treeTrunkMat, treeMax);
+    const canopyInst = new THREE.InstancedMesh(geos.treeCone, treeCanopyMat, treeMax);
     let treePlaced = 0;
-    for (let i = 0; i < treeCount * 2 && treePlaced < treeCount; i++) {
+    for (let i = 0; i < treeMax * 3 && treePlaced < treeMax; i++) {
       const rx = ((i * 73856093) % 940) + 30;
       const rz = ((i * 19349663) % 940) + 30;
-      if (Math.hypot(rx - THRONE_COORD, rz - THRONE_COORD) < 40) continue;
+      if (Math.hypot(rx - THRONE_COORD, rz - THRONE_COORD) < 42) continue;
+      if (riverFactorAt(rx, rz) > 0.08) continue;
+      if (distanceToImperialRoad(rx, rz) < 6.8) continue;
+
+      const hy = terrainHeightAt(rx, rz);
+      if (hy < WATER_LEVEL + 0.35) continue;
+
       const biome = getBiomeAt(rx, rz);
-      const sc = 0.85 + ((i * 13) % 7) * 0.06;
-      _euler.set(0, (i % 6) * 0.5, 0);
+      const sc = 0.8 + ((i * 13) % 9) * 0.075;
+      _euler.set(0, (i % 11) * 0.55, 0);
       _quat.setFromEuler(_euler);
       _scale.set(sc, sc, sc);
-      _vec3A.set(rx, 1.35 * sc, rz);
+
+      _vec3A.set(rx, hy + 0.72 * sc, rz);
       _mat4.compose(_vec3A, _quat, _scale);
-      treeInst.setMatrixAt(treePlaced, _mat4);
-      _color.setHex(
-        biome === 'frost' ? 0x67b7d1 : biome === 'ashfire' ? 0x5c362e : 0x1e6b52
-      );
-      treeInst.setColorAt(treePlaced, _color);
+      trunkInst.setMatrixAt(treePlaced, _mat4);
+
+      _vec3A.set(rx, hy, rz);
+      _mat4.compose(_vec3A, _quat, _scale);
+      canopyInst.setMatrixAt(treePlaced, _mat4);
+
+      const tint = ((i * 17) % 10) / 30 - 0.15;
+      if (biome === 'frost') {
+        _color.setRGB(0.45 + tint * 0.3, 0.7 + tint * 0.2, 0.76 + tint * 0.15);
+      } else if (biome === 'ashfire') {
+        _color.setRGB(0.36 + tint * 0.2, 0.23 + tint * 0.15, 0.18 + tint * 0.1);
+      } else if (biome === 'heartland') {
+        _color.setRGB(0.2 + tint * 0.2, 0.44 + tint * 0.25, 0.2 + tint * 0.15);
+      } else {
+        _color.setRGB(0.14 + tint * 0.15, 0.42 + tint * 0.25, 0.22 + tint * 0.15);
+      }
+      canopyInst.setColorAt(treePlaced, _color);
       treePlaced++;
     }
-    treeInst.count = treePlaced;
-    treeInst.instanceMatrix.needsUpdate = true;
-    if (treeInst.instanceColor) treeInst.instanceColor.needsUpdate = true;
-    treeInst.computeBoundingSphere();
-    scene.add(treeInst);
+    trunkInst.count = treePlaced;
+    canopyInst.count = treePlaced;
+    trunkInst.instanceMatrix.needsUpdate = true;
+    canopyInst.instanceMatrix.needsUpdate = true;
+    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+    trunkInst.computeBoundingSphere();
+    canopyInst.computeBoundingSphere();
+    scene.add(trunkInst, canopyInst);
+
+    // Instanced Sculpted Field Boulders & Cliff Rocks
+    const boulderMax = 420;
+    const boulderMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.92,
+      metalness: 0.06,
+      flatShading: true,
+    });
+    const boulderInst = new THREE.InstancedMesh(geos.boulder, boulderMat, boulderMax);
+    let boulderPlaced = 0;
+    for (let i = 0; i < boulderMax * 3 && boulderPlaced < boulderMax; i++) {
+      const rx = ((i * 49979687) % 950) + 25;
+      const rz = ((i * 86028121) % 950) + 25;
+      if (Math.hypot(rx - THRONE_COORD, rz - THRONE_COORD) < 36) continue;
+      if (distanceToImperialRoad(rx, rz) < 6.0) continue;
+      const hy = terrainHeightAt(rx, rz);
+      const sc = 0.65 + ((i * 29) % 11) * 0.11;
+      _euler.set((i % 5) * 0.15, (i % 9) * 0.7, (i % 3) * 0.12);
+      _quat.setFromEuler(_euler);
+      _scale.set(sc * 1.15, sc * 0.85, sc);
+      _vec3A.set(rx, hy + 0.15 * sc, rz);
+      _mat4.compose(_vec3A, _quat, _scale);
+      boulderInst.setMatrixAt(boulderPlaced, _mat4);
+
+      const biome = getBiomeAt(rx, rz);
+      _color.setHex(
+        biome === 'frost' ? 0x7c8a99 : biome === 'ashfire' ? 0x3b3030 : 0x5c626b
+      );
+      boulderInst.setColorAt(boulderPlaced, _color);
+      boulderPlaced++;
+    }
+    boulderInst.count = boulderPlaced;
+    boulderInst.instanceMatrix.needsUpdate = true;
+    if (boulderInst.instanceColor) boulderInst.instanceColor.needsUpdate = true;
+    boulderInst.computeBoundingSphere();
+    scene.add(boulderInst);
+
+    // Instanced Wind-Swaying 3D Grass Field (16,000 tufts = 80,000 grass blades in 1 draw call!)
+    const grassMax = 16000;
+    const grassMat = createWindGrassMaterial(shaderTimeUniform);
+    const grassInst = new THREE.InstancedMesh(geos.grassTuft, grassMat, grassMax);
+    let grassPlaced = 0;
+    for (let i = 0; i < grassMax * 2 && grassPlaced < grassMax; i++) {
+      // Deterministic golden-ratio scatter across playable 1 km x 1 km realm
+      const u = ((i * 0.61803398875) % 1);
+      const v = (((i * 2654435761) >>> 0) / 4294967296);
+      const rx = 20 + u * 960;
+      const rz = 20 + v * 960;
+      if (Math.hypot(rx - THRONE_COORD, rz - THRONE_COORD) < 30) continue;
+      if (riverFactorAt(rx, rz) > 0.1) continue;
+      if (distanceToImperialRoad(rx, rz) < 5.2) continue;
+      const hy = terrainHeightAt(rx, rz);
+      if (hy < WATER_LEVEL + 0.25) continue;
+
+      const biome = getBiomeAt(rx, rz);
+      // Sparse frost grass only at lower altitudes; sparse ash weeds in ashfire
+      if (biome === 'frost' && hy > 2.8) continue;
+      if (biome === 'ashfire' && i % 3 !== 0) continue;
+
+      const sc = 0.72 + ((i * 11) % 9) * 0.085;
+      _euler.set(0, (i % 13) * 0.48, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(sc, sc * (biome === 'ashfire' ? 0.68 : 1.05), sc);
+      _vec3A.set(rx, hy - 0.04, rz);
+      _mat4.compose(_vec3A, _quat, _scale);
+      grassInst.setMatrixAt(grassPlaced, _mat4);
+
+      const shade = 0.85 + ((i * 7) % 5) * 0.08;
+      if (biome === 'frost') {
+        _color.setRGB(0.35 * shade, 0.52 * shade, 0.44 * shade);
+      } else if (biome === 'ashfire') {
+        _color.setRGB(0.45 * shade, 0.36 * shade, 0.22 * shade);
+      } else if (biome === 'heartland') {
+        _color.setRGB(0.42 * shade, 0.64 * shade, 0.24 * shade);
+      } else {
+        _color.setRGB(0.24 * shade, 0.58 * shade, 0.24 * shade);
+      }
+      grassInst.setColorAt(grassPlaced, _color);
+      grassPlaced++;
+    }
+    grassInst.count = grassPlaced;
+    grassInst.instanceMatrix.needsUpdate = true;
+    if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+    grassInst.computeBoundingSphere();
+    scene.add(grassInst);
 
     // Selection Reticle Ring on Ground
     const reticleGeo = new THREE.RingGeometry(3.8, 4.45, 32);
@@ -371,12 +515,12 @@ export function WorldMapCanvas({
     const reticleMat = new THREE.MeshBasicMaterial({
       color: 0xf0cf65,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     const reticleMesh = new THREE.Mesh(reticleGeo, reticleMat);
-    reticleMesh.position.set(startX, 0.08, startZ);
+    reticleMesh.position.set(startX, startY + 0.14, startZ);
     reticleMesh.renderOrder = 8;
     scene.add(reticleMesh);
 
@@ -399,6 +543,7 @@ export function WorldMapCanvas({
     const clickableMeshes: THREE.Object3D[] = [];
     const castleHandles: CastleVisualHandle[] = [];
     const throneRings: THREE.Mesh[] = [];
+    const windmillRotors: THREE.Object3D[] = [];
     const activeWyrms: THREE.Group[] = [];
     const stormRings: THREE.Mesh[] = [];
     const battleClashHandles: Array<{
@@ -468,6 +613,7 @@ export function WorldMapCanvas({
       clickableMeshes.length = 0;
       castleHandles.length = 0;
       throneRings.length = 0;
+      windmillRotors.length = 0;
       activeWyrms.length = 0;
 
       const allianceTagMap = new Map<string, string>();
@@ -480,6 +626,7 @@ export function WorldMapCanvas({
       for (const e of snap.empires) empMap.set(e.id, e);
 
       for (const tile of snap.tiles) {
+        const groundY = Math.max(WATER_LEVEL + 0.15, terrainHeightAt(tile.x, tile.y));
         if (tile.type === 'IMPERIAL_THRONE') {
           const owner = tile.ownerEmpireId ? empMap.get(tile.ownerEmpireId)?.name ?? null : null;
           const { group, crownRing, hitMesh } = createThroneGroup(
@@ -489,7 +636,7 @@ export function WorldMapCanvas({
             tile.x,
             tile.y
           );
-          group.position.set(tile.x, 0, tile.y);
+          group.position.set(tile.x, groundY, tile.y);
           staticStructuresGroup.add(group);
           throneRings.push(crownRing);
           clickableMeshes.push(hitMesh);
@@ -498,14 +645,14 @@ export function WorldMapCanvas({
             ? allianceColorMap.get(tile.ownerAllianceId) || '#D4AF37'
             : '#D4AF37';
           const group = createSanctuaryGroup(geos, mats, tile.label, col, tile.x, tile.y);
-          group.position.set(tile.x, 0, tile.y);
+          group.position.set(tile.x, groundY, tile.y);
           staticStructuresGroup.add(group);
           group.traverse((obj) => {
             if (obj.layers.isEnabled(1)) clickableMeshes.push(obj);
           });
         } else if (tile.type === 'TRADE_OUTPOST') {
           const group = createTradeOutpostGroup(geos, mats, tile.label, tile.x, tile.y);
-          group.position.set(tile.x, 0, tile.y);
+          group.position.set(tile.x, groundY, tile.y);
           staticStructuresGroup.add(group);
           group.traverse((obj) => {
             if (obj.layers.isEnabled(1)) clickableMeshes.push(obj);
@@ -522,12 +669,14 @@ export function WorldMapCanvas({
             isMine: owner.id === pEmp.id,
             isAdmin: Boolean(owner.isAdminEmpire),
             shielded: owner.shieldUntil > now,
-            hasHomeDragon: !owner.dragon.assignedMarchId && (owner.id === pEmp.id || Boolean(owner.isAdminEmpire)),
+            hasHomeDragon:
+              !owner.dragon.assignedMarchId &&
+              (owner.id === pEmp.id || Boolean(owner.isAdminEmpire)),
             dragonAspect: owner.dragon.aspect,
             mapX: tile.x,
             mapY: tile.y,
           });
-          handle.group.position.set(tile.x, 0, tile.y);
+          handle.group.position.set(tile.x, groundY, tile.y);
           staticStructuresGroup.add(handle.group);
           castleHandles.push(handle);
           clickableMeshes.push(handle.hitMesh);
@@ -547,8 +696,10 @@ export function WorldMapCanvas({
             tile.y,
             tile.label
           );
-          group.position.set(tile.x, 0, tile.y);
+          group.position.set(tile.x, groundY, tile.y);
           staticStructuresGroup.add(group);
+          const rotor = group.getObjectByName('windmillSails');
+          if (rotor) windmillRotors.push(rotor);
           group.traverse((obj) => {
             if (obj.layers.isEnabled(1)) clickableMeshes.push(obj);
           });
@@ -605,11 +756,16 @@ export function WorldMapCanvas({
                 ? '#10B981'
                 : '#DC2626';
 
-        // Path trajectory line
-        const points = [
-          new THREE.Vector3(m.originX, 0.16, m.originY),
-          new THREE.Vector3(m.targetX, 0.16, m.targetY),
-        ];
+        // Terrain-draped path trajectory line
+        const points: THREE.Vector3[] = [];
+        const steps = 12;
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const px = m.originX + (m.targetX - m.originX) * t;
+          const pz = m.originY + (m.targetY - m.originY) * t;
+          const py = Math.max(WATER_LEVEL + 0.16, terrainHeightAt(px, pz) + 0.25);
+          points.push(new THREE.Vector3(px, py, pz));
+        }
         const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
         const lineMat = new THREE.LineBasicMaterial({
           color: new THREE.Color(lineHex),
@@ -628,7 +784,10 @@ export function WorldMapCanvas({
           m.dragonAttached,
           m.dragonAspect
         );
-        group.lookAt(m.targetX, 0, m.targetY);
+        const startGroundY = Math.max(WATER_LEVEL + 0.08, terrainHeightAt(m.originX, m.originY));
+        const endGroundY = Math.max(WATER_LEVEL + 0.08, terrainHeightAt(m.targetX, m.targetY));
+        group.position.set(m.originX, startGroundY, m.originY);
+        group.lookAt(m.targetX, endGroundY, m.targetY);
         marchesGroup.add(group);
         marchRenderItems.push({
           group,
@@ -645,7 +804,8 @@ export function WorldMapCanvas({
       // 2. Roaming 3D World Boss Dragons
       snap.worldBosses.forEach((boss, idx) => {
         const bGroup = new THREE.Group();
-        bGroup.position.set(boss.x, 0, boss.y);
+        const bossGroundY = Math.max(WATER_LEVEL + 0.1, terrainHeightAt(boss.x, boss.y));
+        bGroup.position.set(boss.x, bossGroundY, boss.y);
 
         const wyrm = createDragonModel(geos, mats, boss.aspect, 2.6);
         wyrm.position.set(0, 6.2, 0);
@@ -657,7 +817,7 @@ export function WorldMapCanvas({
         );
         auraRing.rotation.x = -Math.PI / 2;
         auraRing.scale.setScalar(2.8);
-        auraRing.position.y = 0.09;
+        auraRing.position.y = 0.14;
         bGroup.add(auraRing);
 
         const pct = Math.max(0, Math.round((boss.hp / boss.maxHp) * 100));
@@ -709,7 +869,7 @@ export function WorldMapCanvas({
         ringGeo.rotateX(-Math.PI / 2);
         dynamicDisposables.push(ringGeo, stormMat);
         const ring = new THREE.Mesh(ringGeo, stormMat);
-        ring.position.set(wz.x, 0.14, wz.y);
+        ring.position.set(wz.x, terrainHeightAt(wz.x, wz.y) + 0.65, wz.y);
         weatherGroup.add(ring);
         stormRings.push(ring);
       }
@@ -718,7 +878,7 @@ export function WorldMapCanvas({
       snap.battles.forEach((battle, idx) => {
         if (battle.resolved) return;
         const clashGroup = new THREE.Group();
-        clashGroup.position.set(battle.x, 0.2, battle.y);
+        clashGroup.position.set(battle.x, terrainHeightAt(battle.x, battle.y) + 0.28, battle.y);
 
         const clashGeo = new THREE.RingGeometry(4.0, 5.2, 28);
         clashGeo.rotateX(-Math.PI / 2);
@@ -745,7 +905,7 @@ export function WorldMapCanvas({
 
     spawnVictoryBurstRef.current = (vx: number, vz: number, kind: VictoryCelebration['kind']) => {
       const burstGroup = new THREE.Group();
-      burstGroup.position.set(vx, 0.25, vz);
+      burstGroup.position.set(vx, terrainHeightAt(vx, vz) + 0.4, vz);
 
       const accentColor =
         kind === 'boss' ? 0xf97316 : kind === 'quest' ? 0x10b981 : 0xf0cf65;
@@ -843,7 +1003,19 @@ export function WorldMapCanvas({
         }
       }
 
-      // Ground plane click fallback -> exact Plains coordinate
+      // Displaced Terrain Mesh click -> exact hillside/valley coordinate
+      const terrainHits = raycaster.intersectObject(realmPlane, false);
+      if (terrainHits.length > 0) {
+        const pt = terrainHits[0].point;
+        const gx = Math.max(0, Math.min(MAP_SIZE - 1, Math.round(pt.x)));
+        const gy = Math.max(0, Math.min(MAP_SIZE - 1, Math.round(pt.z)));
+        setSelectedBossId(null);
+        setSelectedCoord({ x: gx, y: gy });
+        setDrawerOpen(true);
+        return;
+      }
+
+      // Ground plane click fallback
       if (raycaster.ray.intersectPlane(_groundPlane, _vec3A)) {
         const gx = Math.max(0, Math.min(MAP_SIZE - 1, Math.round(_vec3A.x)));
         const gy = Math.max(0, Math.min(MAP_SIZE - 1, Math.round(_vec3A.z)));
@@ -905,19 +1077,23 @@ export function WorldMapCanvas({
       const delta = Math.min(0.1, clock.getDelta());
       const elapsed = clock.elapsedTime;
       const now = Date.now();
+      shaderTimeUniform.value = elapsed;
 
       syncSceneEntitiesRef.current?.();
 
       // Smooth Camera Flight to target
       if (flyTargetRef.current) {
         const ft = flyTargetRef.current;
+        const targetY = terrainHeightAt(ft.x, ft.z);
         const dx = ft.x - controls.target.x;
         const dz = ft.z - controls.target.z;
         const nextTx = THREE.MathUtils.damp(controls.target.x, ft.x, 7.5, delta);
+        const nextTy = THREE.MathUtils.damp(controls.target.y, targetY, 7.5, delta);
         const nextTz = THREE.MathUtils.damp(controls.target.z, ft.z, 7.5, delta);
         camera.position.x += nextTx - controls.target.x;
+        camera.position.y += nextTy - controls.target.y;
         camera.position.z += nextTz - controls.target.z;
-        controls.target.set(nextTx, 0, nextTz);
+        controls.target.set(nextTx, nextTy, nextTz);
         if (Math.hypot(dx, dz) < 0.25) {
           flyTargetRef.current = null;
         }
@@ -936,10 +1112,12 @@ export function WorldMapCanvas({
 
       controls.update();
 
-      // Update Selection Reticle
+      // Update Selection Reticle grounded on hill elevation
       const sel = selectedCoordRef.current;
-      reticleMesh.position.x = THREE.MathUtils.damp(reticleMesh.position.x, sel.x, 14, delta);
-      reticleMesh.position.z = THREE.MathUtils.damp(reticleMesh.position.z, sel.y, 14, delta);
+      const rx = THREE.MathUtils.damp(reticleMesh.position.x, sel.x, 14, delta);
+      const rz = THREE.MathUtils.damp(reticleMesh.position.z, sel.y, 14, delta);
+      const ry = Math.max(WATER_LEVEL + 0.14, terrainHeightAt(rx, rz) + 0.18);
+      reticleMesh.position.set(rx, ry, rz);
       reticleMesh.rotation.y = elapsed * 0.9;
 
       // Animate Castle Banners, Peace Shield Rings & Home Dragons
@@ -958,24 +1136,28 @@ export function WorldMapCanvas({
         }
       }
 
+      // Spin Farm Windmill Sails
+      for (let i = 0; i < windmillRotors.length; i++) {
+        windmillRotors[i].rotation.z = elapsed * 1.45 + i;
+      }
+
       // Animate Imperial Throne Crown Ring
       for (const ring of throneRings) {
         ring.rotation.z = elapsed * 0.8;
       }
 
-      // Animate Marches & Caravans (Articulated horses, wheels, soldiers, banners & dragons)
+      // Animate Marches & Caravans grounded to terrain elevation
       for (let i = 0; i < marchRenderItems.length; i++) {
         const m = marchRenderItems[i];
         const dur = Math.max(1000, m.arrivesAt - m.departedAt);
         const p = Math.min(1, Math.max(0, (now - m.departedAt) / dur));
-        m.group.position.set(
-          m.ox + (m.tx - m.ox) * p,
-          0,
-          m.oz + (m.tz - m.oz) * p
-        );
+        const mx = m.ox + (m.tx - m.ox) * p;
+        const mz = m.oz + (m.tz - m.oz) * p;
+        const my = Math.max(WATER_LEVEL + 0.08, terrainHeightAt(mx, mz));
+        m.group.position.set(mx, my, mz);
         animateMarchItem(m.group, elapsed, i * 1.3);
         if (m.wyrm) {
-          m.wyrm.position.y = 4.4 + Math.sin(elapsed * 4 + i) * 0.35;
+          m.wyrm.position.y = 4.6 + Math.sin(elapsed * 4 + i) * 0.35;
           animateDragonWings(m.wyrm, elapsed + i, 9.0);
         }
       }
@@ -1115,14 +1297,20 @@ export function WorldMapCanvas({
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();
+      skyDome.dispose();
       outerGroundGeo.dispose();
       outerGroundMat.dispose();
       realmPlaneGeo.dispose();
       realmPlaneMat.dispose();
-      terrainTex.dispose();
-      mountainGeo.dispose();
+      groundAlbedo.dispose();
+      groundBump.dispose();
+      waterGeo.dispose();
+      waterMat.dispose();
       mountainMat.dispose();
-      ambientTreeMat.dispose();
+      treeTrunkMat.dispose();
+      treeCanopyMat.dispose();
+      boulderMat.dispose();
+      grassMat.dispose();
       reticleGeo.dispose();
       reticleMat.dispose();
       envTarget.dispose();

@@ -9,6 +9,8 @@ interface ResourceRibbonProps {
   muted: boolean;
   syncedEmail?: string | null;
   cloudSyncStatus?: 'synced' | 'saving' | 'error';
+  cloudSyncError?: string | null;
+  onRetrySync?: () => void;
   onToggleMute: () => void;
   onOpenStore: () => void;
 }
@@ -21,6 +23,8 @@ export function ResourceRibbon({
   muted,
   syncedEmail,
   cloudSyncStatus = 'synced',
+  cloudSyncError = null,
+  onRetrySync,
   onToggleMute,
   onOpenStore,
 }: ResourceRibbonProps) {
@@ -117,30 +121,41 @@ export function ResourceRibbon({
         )}
         {syncedEmail && (
           <>
+            {cloudSyncStatus === 'error' ? (
+              <button
+                type="button"
+                onClick={onRetrySync}
+                title={
+                  cloudSyncError
+                    ? `Cloud sync error: ${cloudSyncError}. Click to retry.`
+                    : `Cloud sync failed for ${syncedEmail}. Click to retry.`
+                }
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#DC2626]/40 bg-[#DC2626]/10 text-[#FCA5A5] hover:bg-[#DC2626]/20 transition-colors cursor-pointer"
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>Sync Error · Retry</span>
+              </button>
+            ) : (
+              <span
+                className={`hidden lg:inline-flex items-center gap-1 ${
+                  cloudSyncStatus === 'saving' ? 'text-[#D4AF37]' : 'text-[#10B981]'
+                }`}
+                title={`Cloud synced to ${syncedEmail}`}
+              >
+                {cloudSyncStatus === 'saving' ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <CloudCheck className="w-3 h-3" />
+                )}
+                {cloudSyncStatus === 'saving' ? 'Saving...' : 'Saved'}
+              </span>
+            )}
             <span
-              className={`hidden lg:inline-flex items-center gap-1 ${
-                cloudSyncStatus === 'error'
-                  ? 'text-[#FCA5A5]'
-                  : cloudSyncStatus === 'saving'
-                    ? 'text-[#D4AF37]'
-                    : 'text-[#10B981]'
-              }`}
-              title={`Cloud synced to ${syncedEmail}`}
+              className={`${cloudSyncStatus === 'error' ? 'inline' : 'hidden lg:inline'} text-white/20`}
+              aria-hidden="true"
             >
-              {cloudSyncStatus === 'error' ? (
-                <AlertTriangle className="w-3 h-3" />
-              ) : cloudSyncStatus === 'saving' ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <CloudCheck className="w-3 h-3" />
-              )}
-              {cloudSyncStatus === 'error'
-                ? 'Sync Error'
-                : cloudSyncStatus === 'saving'
-                  ? 'Saving...'
-                  : 'Saved'}
+              ·
             </span>
-            <span className="hidden lg:inline text-white/20" aria-hidden="true">·</span>
           </>
         )}
         {empire.empireClass !== 'none' && (

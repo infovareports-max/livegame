@@ -257,9 +257,13 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow update: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
         && isValidPlayerProfile(incoming(), userId)
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
+        && (
+          ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt)
+          || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+        )
         && incoming().updatedAt == request.time
         && (!('starterDiamondsGranted' in existing()) || existing().starterDiamondsGranted == false || incoming().starterDiamondsGranted == true)
         && (
@@ -267,14 +271,14 @@ service cloud.firestore {
           || (
             isOwner(userId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'bannerColor', 'roomId', 'empireClass',
+              'uid', 'displayName', 'bannerColor', 'roomId', 'empireClass',
               'mapX', 'mapY', 'keepLevel', 'powerScore', 'kills',
               'diamonds', 'starterDiamondsGranted', 'shieldUntil',
               'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
               'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
               'wallTraps', 'inventory', 'forgedGear',
               'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes', 'claimedQuests', 'dailyQuests',
-              'updatedAt'
+              'createdAt', 'updatedAt'
             ])
           )
         );

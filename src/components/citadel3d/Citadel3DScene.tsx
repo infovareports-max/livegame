@@ -9,7 +9,12 @@ import {
   CITADEL_GRID_SIZE,
   Empire,
 } from '../../shared/gameTypes';
-import { detectSoftwareGl } from '../world3d/threeMaterials';
+import { createDetailGroundTextures } from '../world3d/terrainUtils';
+import {
+  createSkyDome,
+  createWindGrassMaterial,
+  detectSoftwareGl,
+} from '../world3d/threeMaterials';
 import { createSharedRealmGeometries } from '../world3d/threeStructures';
 import {
   animateCitadelBuilding,
@@ -82,8 +87,11 @@ export function Citadel3DScene({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b0f18);
-    scene.fog = new THREE.FogExp2(0x0b0f18, 0.0085);
+    scene.background = new THREE.Color(0x1b2b3d);
+    scene.fog = new THREE.FogExp2(0x283a4e, 0.0055);
+
+    const skyDome = createSkyDome();
+    scene.add(skyDome.mesh);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
@@ -94,7 +102,7 @@ export function Citadel3DScene({
     const h0 = container.clientHeight || 420;
     renderer.setSize(w0, h0, false);
 
-    const camera = new THREE.PerspectiveCamera(42, w0 / h0, 0.5, 260);
+    const camera = new THREE.PerspectiveCamera(42, w0 / h0, 0.5, 2200);
     camera.position.set(0, 26, 29);
 
     const controls = new MapControls(camera, renderer.domElement);
@@ -108,11 +116,11 @@ export function Citadel3DScene({
     controls.target.set(0, 0.5, 0);
     controls.update();
 
-    // Lighting Rig
-    const hemiLight = new THREE.HemisphereLight(0x9bc0ed, 0x262018, 0.95);
+    // Warm Golden-Hour Lighting Rig
+    const hemiLight = new THREE.HemisphereLight(0xaad0ff, 0x2e4526, 1.05);
     scene.add(hemiLight);
 
-    const sunLight = new THREE.DirectionalLight(0xfff1d4, 2.2);
+    const sunLight = new THREE.DirectionalLight(0xffeacc, 2.3);
     sunLight.position.set(24, 38, 22);
     if (!isSoftwareGl) {
       sunLight.castShadow = true;
@@ -126,34 +134,101 @@ export function Citadel3DScene({
     }
     scene.add(sunLight);
 
-    const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.72);
+    const rimLight = new THREE.DirectionalLight(0x7cc4ff, 0.72);
     rimLight.position.set(-22, 18, -20);
     scene.add(rimLight);
 
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
     const realmGeos = createSharedRealmGeometries();
     const mats = createCitadelMaterials(empireRef.current.bannerColor);
+    const shaderTimeUniform = { value: 0 };
 
-    // Outer Ground Surrounding Citadel Walls
-    const outerGeo = new THREE.PlaneGeometry(180, 180);
+    // Lush Grass Meadow Surrounding Citadel Walls
+    const { albedoMap: meadowAlbedo, bumpMap: meadowBump } = createDetailGroundTextures(maxAniso);
+    meadowAlbedo.repeat.set(18, 18);
+    meadowBump.repeat.set(18, 18);
+    const outerGeo = new THREE.PlaneGeometry(240, 240);
     outerGeo.rotateX(-Math.PI / 2);
     const outerMat = new THREE.MeshStandardMaterial({
-      color: 0x101621,
-      roughness: 0.95,
-      metalness: 0.04,
+      color: 0x3b6333,
+      map: meadowAlbedo,
+      bumpMap: meadowBump,
+      bumpScale: 0.14,
+      roughness: 0.9,
+      metalness: 0.03,
     });
     const outerMesh = new THREE.Mesh(outerGeo, outerMat);
     outerMesh.position.y = -0.04;
     outerMesh.receiveShadow = true;
     scene.add(outerMesh);
 
+    // Instanced Surrounding 3D Grass Tufts & Pine Trees Outside Walls
+    const outerWallHalf = (CITADEL_GRID_SIZE * CITADEL_CELL_SIZE) / 2 + 2.6;
+    const grassCount = 1400;
+    const grassMat = createWindGrassMaterial(shaderTimeUniform);
+    const grassInst = new THREE.InstancedMesh(realmGeos.grassTuft, grassMat, grassCount);
+    const dummy = new THREE.Object3D();
+    const tmpCol = new THREE.Color();
+    let gPlaced = 0;
+    for (let i = 0; i < grassCount * 2 && gPlaced < grassCount; i++) {
+      const rx = (((i * 73856093) % 1400) / 1400 - 0.5) * 140;
+      const rz = (((i * 19349663) % 1400) / 1400 - 0.5) * 140;
+      if (Math.abs(rx) < outerWallHalf && Math.abs(rz) < outerWallHalf) continue;
+      const sc = 0.65 + ((i * 11) % 7) * 0.08;
+      dummy.position.set(rx, -0.04, rz);
+      dummy.rotation.set(0, (i % 9) * 0.65, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      grassInst.setMatrixAt(gPlaced, dummy.matrix);
+      const shade = 0.85 + (i % 5) * 0.06;
+      tmpCol.setRGB(0.26 * shade, 0.58 * shade, 0.24 * shade);
+      grassInst.setColorAt(gPlaced, tmpCol);
+      gPlaced++;
+    }
+    grassInst.count = gPlaced;
+    grassInst.instanceMatrix.needsUpdate = true;
+    if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+    grassInst.computeBoundingSphere();
+    scene.add(grassInst);
+
+    const pineCount = 64;
+    const pineTrunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3c22, roughness: 0.9 });
+    const pineCanopyMat = new THREE.MeshStandardMaterial({ color: 0x225e3c, roughness: 0.8 });
+    const pineTrunks = new THREE.InstancedMesh(realmGeos.treeTrunk, pineTrunkMat, pineCount);
+    const pineCanopies = new THREE.InstancedMesh(realmGeos.treeCone, pineCanopyMat, pineCount);
+    let pPlaced = 0;
+    for (let i = 0; i < pineCount * 3 && pPlaced < pineCount; i++) {
+      const ang = (i / pineCount) * Math.PI * 2 + (i % 3) * 0.14;
+      const rad = outerWallHalf + 6 + ((i * 23) % 42);
+      const rx = Math.cos(ang) * rad;
+      const rz = Math.sin(ang) * rad;
+      const sc = 0.85 + ((i * 13) % 7) * 0.09;
+      dummy.position.set(rx, 0.7 * sc, rz);
+      dummy.rotation.set(0, ang, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      pineTrunks.setMatrixAt(pPlaced, dummy.matrix);
+      dummy.position.set(rx, -0.02, rz);
+      dummy.updateMatrix();
+      pineCanopies.setMatrixAt(pPlaced, dummy.matrix);
+      pPlaced++;
+    }
+    pineTrunks.count = pPlaced;
+    pineCanopies.count = pPlaced;
+    pineTrunks.instanceMatrix.needsUpdate = true;
+    pineCanopies.instanceMatrix.needsUpdate = true;
+    pineTrunks.computeBoundingSphere();
+    pineCanopies.computeBoundingSphere();
+    scene.add(pineTrunks, pineCanopies);
+
     // Courtyard 12x12 Cobblestone Floor
     const courtyardSize = CITADEL_GRID_SIZE * CITADEL_CELL_SIZE;
-    const courtyardTex = createCourtyardTexture(renderer.capabilities.getMaxAnisotropy());
+    const courtyardTex = createCourtyardTexture(maxAniso);
     const courtyardGeo = new THREE.PlaneGeometry(courtyardSize, courtyardSize);
     courtyardGeo.rotateX(-Math.PI / 2);
     const courtyardMat = new THREE.MeshStandardMaterial({
       map: courtyardTex,
-      roughness: 0.88,
+      roughness: 0.84,
       metalness: 0.06,
     });
     const courtyardMesh = new THREE.Mesh(courtyardGeo, courtyardMat);
@@ -402,6 +477,7 @@ export function Citadel3DScene({
       if (disposed) return;
       const delta = Math.min(0.1, clock.getDelta());
       const elapsed = clock.elapsedTime;
+      shaderTimeUniform.value = elapsed;
 
       syncTriggerRef.current?.();
 
@@ -486,6 +562,12 @@ export function Citadel3DScene({
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();
+      skyDome.dispose();
+      meadowAlbedo.dispose();
+      meadowBump.dispose();
+      grassMat.dispose();
+      pineTrunkMat.dispose();
+      pineCanopyMat.dispose();
       outerGeo.dispose();
       outerMat.dispose();
       courtyardGeo.dispose();

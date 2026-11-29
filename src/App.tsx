@@ -29,6 +29,7 @@ import { VictoryBannerOverlay } from './components/VictoryBannerOverlay';
 import { WorldMapCanvas } from './components/WorldMapCanvas';
 import { useGameSocket } from './hooks/useGameSocket';
 import {
+  formatFirestoreSyncError,
   getFreshIdToken,
   isAdminEmail,
   saveEmpireProfileToFirestore,
@@ -60,6 +61,15 @@ export default function App() {
   const [storeOpen, setStoreOpen] = useState(false);
   const [questsOpen, setQuestsOpen] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'synced' | 'saving' | 'error'>('synced');
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [authUser, setAuthUser] = useState<User | null>(null);
 
@@ -116,12 +126,20 @@ export default function App() {
   const flushCloudSave = useCallback(async () => {
     const cur = latestSyncStateRef.current;
     if (!cur) return;
-    setCloudSyncStatus('saving');
+    if (mountedRef.current) {
+      setCloudSyncStatus('saving');
+    }
     try {
       await saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire);
-      setCloudSyncStatus('synced');
-    } catch {
-      setCloudSyncStatus('error');
+      if (mountedRef.current) {
+        setCloudSyncStatus('synced');
+        setCloudSyncError(null);
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setCloudSyncStatus('error');
+        setCloudSyncError(formatFirestoreSyncError(error));
+      }
     }
   }, []);
 
@@ -146,7 +164,10 @@ export default function App() {
     window.addEventListener('pagehide', onPageHide);
 
     return () => {
-      void flushCloudSave();
+      const cur = latestSyncStateRef.current;
+      if (cur) {
+        void saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire).catch(() => {});
+      }
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pagehide', onPageHide);
@@ -277,6 +298,8 @@ export default function App() {
         muted={muted}
         syncedEmail={authUser?.email ?? null}
         cloudSyncStatus={cloudSyncStatus}
+        cloudSyncError={cloudSyncError}
+        onRetrySync={() => void flushCloudSave()}
         onToggleMute={handleToggleMute}
         onOpenStore={() => setStoreOpen(true)}
       />
