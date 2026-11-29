@@ -144,10 +144,17 @@ export function ResourceRibbon({
                     ? `Cloud sync error: ${cloudSyncError}. Click to retry.`
                     : `Cloud sync failed for ${syncedEmail}. Click to retry.`
                 }
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#DC2626]/40 bg-[#DC2626]/10 text-[#FCA5A5] hover:bg-[#DC2626]/20 transition-colors cursor-pointer"
+                aria-label={
+                  cloudSyncError
+                    ? `Sync Error: ${cloudSyncError}. Click to retry.`
+                    : 'Sync Error. Click to retry.'
+                }
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#DC2626]/40 bg-[#DC2626]/10 text-[#FCA5A5] hover:bg-[#DC2626]/20 transition-colors cursor-pointer max-w-[230px]"
               >
                 <AlertTriangle className="w-3 h-3 shrink-0" />
-                <span>Sync Error · Retry</span>
+                <span className="truncate">
+                  {cloudSyncError ? `Sync Error: ${cloudSyncError} · Retry` : 'Sync Error · Retry'}
+                </span>
               </button>
             ) : (
               <span

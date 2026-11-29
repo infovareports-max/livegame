@@ -185,15 +185,26 @@ export async function ensureUserAccountDoc(user: User): Promise<void> {
   const userPath = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   try {
-    const snap = await getDoc(ref);
+    let snap;
+    try {
+      snap = await getDocFromServer(ref);
+    } catch {
+      snap = await getDoc(ref);
+    }
     const cleanName = (user.displayName || user.email.split('@')[0] || 'Sovereign').slice(0, 40);
-    if (!snap.exists()) {
+    const existingData = snap.exists() ? snap.data() : null;
+    const hasValidCreatedAt = Boolean(
+      existingData?.createdAt &&
+        typeof (existingData.createdAt as { toMillis?: unknown }).toMillis === 'function'
+    );
+    const hasValidRole = existingData?.role === 'player' || existingData?.role === 'admin';
+    if (!snap.exists() || !hasValidCreatedAt || !hasValidRole || existingData?.uid !== user.uid) {
       await setDoc(ref, {
         uid: user.uid,
         email: user.email.slice(0, 180),
         displayName: cleanName,
         role: isAdminEmail(user.email) ? 'admin' : 'player',
-        createdAt: serverTimestamp(),
+        createdAt: hasValidCreatedAt ? existingData!.createdAt : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -482,8 +493,14 @@ export function empireToSavedProfile(
 export async function loadSavedPlayerProfile(uid: string): Promise<SavedProfilePayload | null> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
   const path = `playerProfiles/${uid}`;
+  const ref = doc(db, 'playerProfiles', uid);
   try {
-    const snap = await getDoc(doc(db, 'playerProfiles', uid));
+    let snap;
+    try {
+      snap = await getDocFromServer(ref);
+    } catch {
+      snap = await getDoc(ref);
+    }
     if (!snap.exists()) return null;
     return hydrateProfileDoc(uid, snap.data());
   } catch (error) {
@@ -492,7 +509,7 @@ export async function loadSavedPlayerProfile(uid: string): Promise<SavedProfileP
 }
 
 // Serialize concurrent Firestore profile saves per UID so overlapping flushes
-// never race getDoc() + setDoc(createdAt: serverTimestamp()).
+// never race getDocFromServer() + setDoc(createdAt: serverTimestamp()).
 const saveQueueByUid = new Map<string, Promise<void>>();
 
 export async function saveEmpireProfileToFirestore(
@@ -516,7 +533,12 @@ export async function saveEmpireProfileToFirestore(
       const payload = empireToSavedProfile(uid, roomId, empire, profileSeal);
 
       try {
-        const existing = await getDoc(ref);
+        let existing;
+        try {
+          existing = await getDocFromServer(ref);
+        } catch {
+          existing = await getDoc(ref);
+        }
         const existingData = existing.exists() ? existing.data() : null;
         const hasValidCreatedAt = Boolean(
           existingData?.createdAt &&
