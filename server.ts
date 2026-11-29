@@ -11,7 +11,16 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import firebaseConfig from './firebase-applet-config.json';
+import { AntiCheatEngine } from './server/antiCheat';
 import { GameEngine } from './server/gameEngine';
+import {
+  decryptEnvelope,
+  deriveAesGcmKey,
+  encryptEnvelope,
+  generateEcdhKeyPair,
+  isE2eeEnvelope,
+  type E2eeHandshakeMessage,
+} from './src/shared/cryptoProtocol';
 import {
   ADMIN_EMAIL,
   type AdminEmpireMutation,
@@ -34,14 +43,20 @@ interface AuthenticatedRequest extends Request {
 
 interface ClientConnection {
   ws: WebSocket;
+  sessionId: string;
+  aesKey: CryptoKey | null;
+  e2eeReady: boolean;
+  lastInboundSeq: number;
+  outboundSeq: number;
+  sendChain: Promise<void>;
   roomId: string | null;
   sessionToken: string | null;
   empireId: string | null;
+  uid: string | null;
   msgCountWindow: number;
   windowStart: number;
 }
 
-// Derive a stable HMAC signing key for AI entitlement grants without exposing secrets
 const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString('hex');
 function getAiGrantSigningKey(): Buffer {
   const base =
@@ -130,19 +145,101 @@ async function requireAdminUser(
   next();
 }
 
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    const key = req.firebaseUser?.uid || req.ip || 'unknown';
+    const current = buckets.get(key);
+    if (!current || now >= current.resetAt) {
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    current.count += 1;
+    if (current.count > maxRequests) {
+      res.status(429).json({ error: 'Too many requests. Please wait a moment and retry.' });
+      return;
+    }
+    next();
+  };
+}
+
+function isAllowedWsOrigin(originHeader: string | undefined, hostHeader: string | undefined): boolean {
+  if (!originHeader) return true;
+  try {
+    const parsed = new URL(originHeader);
+    const hostname = parsed.hostname.toLowerCase();
+    const requestHost = (hostHeader || '').split(':')[0].toLowerCase();
+    if (requestHost && hostname === requestHost) return true;
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0') return true;
+    if (
+      hostname === 'infova.online' ||
+      hostname.endsWith('.infova.online') ||
+      hostname.endsWith('.onrender.com') ||
+      hostname.endsWith('.aistudio.google.com') ||
+      hostname.endsWith('.scf.usercontent.com') ||
+      hostname.endsWith('.run.app')
+    ) {
+      return true;
+    }
+    const appUrl = process.env.APP_URL?.trim();
+    if (appUrl && appUrl !== 'MY_APP_URL') {
+      try {
+        if (new URL(appUrl).hostname.toLowerCase() === hostname) return true;
+      } catch {
+        // Ignore malformed APP_URL
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '64kb' }));
 
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
-  const connections = new Set<ClientConnection>();
+  const aiRateLimit = createRateLimiter(12, 60_000);
+  const adminRateLimit = createRateLimiter(60, 60_000);
 
-  function sendToSocket(ws: WebSocket, msg: ServerWsMessage): void {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
-    }
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
+  const connections = new Set<ClientConnection>();
+  const antiCheat = new AntiCheatEngine();
+
+  function sendToConn(conn: ClientConnection, msg: ServerWsMessage | E2eeHandshakeMessage): void {
+    if (conn.ws.readyState !== WebSocket.OPEN) return;
+    conn.sendChain = conn.sendChain
+      .then(async () => {
+        if (conn.ws.readyState !== WebSocket.OPEN) return;
+        if (conn.aesKey && conn.e2eeReady && msg.type !== 'e2ee:ack') {
+          conn.outboundSeq += 1;
+          const env = await encryptEnvelope(
+            conn.aesKey,
+            conn.outboundSeq,
+            's2c',
+            msg
+          );
+          if (conn.ws.readyState === WebSocket.OPEN) {
+            conn.ws.send(JSON.stringify(env));
+          }
+        } else {
+          conn.ws.send(JSON.stringify(msg));
+        }
+      })
+      .catch(() => {
+        // Ignore send errors on closing socket
+      });
   }
 
   let lastBroadcastTime = 0;
@@ -151,18 +248,18 @@ async function startServer() {
     onBroadcastSnapshot: (roomId: string, snapshot: RealmSnapshot) => {
       const now = Date.now();
       if (now - lastBroadcastTime < 450) return;
-      const payload = JSON.stringify({ type: 'realm:sync', payload: snapshot } satisfies ServerWsMessage);
+      const syncMsg: ServerWsMessage = { type: 'realm:sync', payload: snapshot };
       for (const conn of connections) {
         if (conn.roomId === roomId && conn.ws.readyState === WebSocket.OPEN) {
-          conn.ws.send(payload);
+          sendToConn(conn, syncMsg);
         }
       }
     },
     onEmpireEvent: (roomId, empireId, event) => {
-      const payload = JSON.stringify({ type: 'game:event', payload: event } satisfies ServerWsMessage);
+      const evMsg: ServerWsMessage = { type: 'game:event', payload: event };
       for (const conn of connections) {
         if (conn.roomId === roomId && conn.empireId === empireId && conn.ws.readyState === WebSocket.OPEN) {
-          conn.ws.send(payload);
+          sendToConn(conn, evMsg);
         }
       }
     },
@@ -200,7 +297,6 @@ async function startServer() {
 
   loadPersistedWorldState();
 
-  // Periodic authoritative tick (250ms) and throttled broadcast (500ms)
   setInterval(() => {
     const now = Date.now();
     engine.tickAllRooms();
@@ -209,7 +305,6 @@ async function startServer() {
     }
   }, 250);
 
-  // Periodic atomic realm state snapshot (every 25s) + graceful shutdown flush
   setInterval(() => {
     savePersistedWorldState();
   }, 25000);
@@ -233,6 +328,7 @@ async function startServer() {
     res.json({
       ok: true,
       status: 'awake',
+      e2ee: 'ECDH-P256-AES256GCM',
       uptimeSec: Math.round(process.uptime()),
       rooms: engine.getRoomSummaries().length,
       worldStatePersisted: fs.existsSync(worldStatePath),
@@ -248,12 +344,47 @@ async function startServer() {
   });
 
   // Protected Admin Command Routes (Restricted strictly to verified infovareports@gmail.com)
-  app.get('/api/admin/overview', requireAdminUser, (req, res) => {
+  app.get('/api/admin/overview', requireAdminUser, adminRateLimit, (req, res) => {
     const roomId = typeof req.query.roomId === 'string' ? req.query.roomId : undefined;
     res.json(engine.getAdminOverview(roomId));
   });
 
-  app.post('/api/admin/mutate', requireAdminUser, (req, res) => {
+  app.get('/api/admin/security', requireAdminUser, adminRateLimit, (_req, res) => {
+    let e2eeActive = 0;
+    for (const c of connections) {
+      if (c.aesKey && c.e2eeReady) e2eeActive += 1;
+    }
+    res.json(antiCheat.getSnapshot(e2eeActive, connections.size));
+  });
+
+  app.post('/api/admin/security/action', requireAdminUser, adminRateLimit, (req, res) => {
+    const action = req.body?.action;
+    const empireId = typeof req.body?.empireId === 'string' ? req.body.empireId.trim() : '';
+    const uid = typeof req.body?.uid === 'string' ? req.body.uid.trim() : null;
+    const reason =
+      typeof req.body?.reason === 'string' && req.body.reason.trim()
+        ? req.body.reason.trim().slice(0, 140)
+        : 'Flagged by Realm Admin';
+
+    if (action === 'clear_incidents') {
+      antiCheat.clearAllIncidents();
+    } else if (action === 'quarantine' && empireId) {
+      antiCheat.quarantineEmpire(empireId, uid, reason);
+    } else if (action === 'unquarantine' && empireId) {
+      antiCheat.unquarantineEmpire(empireId, uid);
+    } else {
+      res.status(400).json({ error: 'Valid security action and empireId are required.' });
+      return;
+    }
+
+    let e2eeActive = 0;
+    for (const c of connections) {
+      if (c.aesKey && c.e2eeReady) e2eeActive += 1;
+    }
+    res.json({ ok: true, security: antiCheat.getSnapshot(e2eeActive, connections.size) });
+  });
+
+  app.post('/api/admin/mutate', requireAdminUser, adminRateLimit, (req, res) => {
     const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId : 'VALORIA-1';
     const empireId = typeof req.body?.empireId === 'string' ? req.body.empireId : '';
     const mutation = (req.body?.mutation || {}) as AdminEmpireMutation;
@@ -270,7 +401,7 @@ async function startServer() {
     res.json({ ok: true, overview: engine.getAdminOverview(roomId) });
   });
 
-  app.post('/api/admin/ai-grant', requireAdminUser, (req, res) => {
+  app.post('/api/admin/ai-grant', requireAdminUser, adminRateLimit, (req, res) => {
     const targetUid = typeof req.body?.targetUid === 'string' ? req.body.targetUid.trim() : '';
     const targetEmail = typeof req.body?.targetEmail === 'string' ? req.body.targetEmail.trim() : '';
     const status = req.body?.status === 'approved' ? 'approved' : 'rejected';
@@ -284,64 +415,69 @@ async function startServer() {
     res.json({ ok: true, status, grantToken });
   });
 
-  // Server-Side Gemini AI Tactical Strategist (Requires Verified Auth + Admin Approval or Admin Email)
-  app.post('/api/ai/strategist', requireVerifiedUser, async (req: AuthenticatedRequest, res) => {
-    const caller = req.firebaseUser;
-    if (!caller || !caller.email) {
-      res.status(401).json({ error: 'Authentication required.' });
-      return;
+  // Server-Side Gemini AI Tactical Strategist
+  app.post(
+    '/api/ai/strategist',
+    requireVerifiedUser,
+    aiRateLimit,
+    async (req: AuthenticatedRequest, res) => {
+      const caller = req.firebaseUser;
+      if (!caller || !caller.email) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const isCallerAdmin = caller.email.toLowerCase() === ADMIN_EMAIL;
+      if (!isCallerAdmin && !verifyAiGrantToken(caller.uid, caller.email, req.body?.grantToken)) {
+        res.status(403).json({
+          error: `AI War Tactician is locked. Request unlock approval from Admin (${ADMIN_EMAIL}).`,
+        });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'Gemini API key is not configured in Settings -> Secrets yet.',
+        });
+        return;
+      }
+
+      const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId : 'VALORIA-1';
+      const empireId = typeof req.body?.empireId === 'string' ? req.body.empireId : '';
+      const question =
+        typeof req.body?.question === 'string' ? req.body.question.slice(0, 300).trim() : '';
+
+      const contextJson = engine.getEmpireBriefingContext(roomId, empireId);
+      if (!contextJson) {
+        res.status(404).json({ error: 'Active Citadel not found in realm.' });
+        return;
+      }
+
+      try {
+        const prompt = question
+          ? `Commander's Question: "${question}"\n\nLive Empire Telemetry:\n${contextJson}`
+          : `Provide a concise, high-impact tactical war-council briefing based on this live Empire Telemetry:\n${contextJson}`;
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            systemInstruction:
+              'You are the Grand War Tactician of Crown & Wyrm (an Ice & Fire medieval strategy game). Respond in 3-4 crisp, actionable bullet points covering economy/Keep priority, troop counter balance (Infantry > Cavalry > Archers > Infantry), Hero/Dragon synergy, and immediate map conquest or gathering targets. Keep total response under 160 words.',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+
+        res.json({ advice: response.text || 'Hold the ramparts and gather iron before advancing.' });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'AI War Tactician unavailable.';
+        res.status(502).json({ error: msg });
+      }
     }
+  );
 
-    const isCallerAdmin = caller.email.toLowerCase() === ADMIN_EMAIL;
-    if (!isCallerAdmin && !verifyAiGrantToken(caller.uid, caller.email, req.body?.grantToken)) {
-      res.status(403).json({
-        error: `AI War Tactician is locked. Request unlock approval from Admin (${ADMIN_EMAIL}).`,
-      });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Gemini API key is not configured in Settings -> Secrets yet.',
-      });
-      return;
-    }
-
-    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId : 'VALORIA-1';
-    const empireId = typeof req.body?.empireId === 'string' ? req.body.empireId : '';
-    const question =
-      typeof req.body?.question === 'string' ? req.body.question.slice(0, 300).trim() : '';
-
-    const contextJson = engine.getEmpireBriefingContext(roomId, empireId);
-    if (!contextJson) {
-      res.status(404).json({ error: 'Active Citadel not found in realm.' });
-      return;
-    }
-
-    try {
-      const prompt = question
-        ? `Commander's Question: "${question}"\n\nLive Empire Telemetry:\n${contextJson}`
-        : `Provide a concise, high-impact tactical war-council briefing based on this live Empire Telemetry:\n${contextJson}`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are the Grand War Tactician of Crown & Wyrm (an Ice & Fire medieval strategy game). Respond in 3-4 crisp, actionable bullet points covering economy/Keep priority, troop counter balance (Infantry > Cavalry > Archers > Infantry), Hero/Dragon synergy, and immediate map conquest or gathering targets. Keep total response under 160 words.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-
-      res.json({ advice: response.text || 'Hold the ramparts and gather iron before advancing.' });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'AI War Tactician unavailable.';
-      res.status(502).json({ error: msg });
-    }
-  });
-
-  app.post('/api/ai/realm-briefing', requireAdminUser, async (req, res) => {
+  app.post('/api/ai/realm-briefing', requireAdminUser, aiRateLimit, async (req, res) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -383,13 +519,37 @@ async function startServer() {
     }
   });
 
-  // WebSocket Real-Time Handler
-  wss.on('connection', (ws) => {
+  // WebSocket Real-Time Handler (with ECDH P-256 + AES-256-GCM E2EE & Anti-Cheat Inspection)
+  wss.on('connection', (ws, req) => {
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    if (!isAllowedWsOrigin(originHeader, hostHeader)) {
+      antiCheat.recordIncident({
+        roomId: 'GLOBAL',
+        empireId: 'anonymous',
+        uid: null,
+        category: 'ORIGIN_REJECTED',
+        severity: 'high',
+        detail: `Rejected WebSocket connection from disallowed origin: ${originHeader || 'unknown'}`,
+        actionTaken: 'Closed socket 1008',
+        strikeWeight: 2,
+      });
+      ws.close(1008, 'Origin not allowed');
+      return;
+    }
+
     const conn: ClientConnection = {
       ws,
+      sessionId: crypto.randomBytes(12).toString('hex'),
+      aesKey: null,
+      e2eeReady: false,
+      lastInboundSeq: 0,
+      outboundSeq: 0,
+      sendChain: Promise.resolve(),
       roomId: null,
       sessionToken: null,
       empireId: null,
+      uid: null,
       msgCountWindow: 0,
       windowStart: Date.now(),
     };
@@ -403,24 +563,118 @@ async function startServer() {
       }
       conn.msgCountWindow += 1;
       if (conn.msgCountWindow > 25) {
-        sendToSocket(ws, { type: 'error', payload: { message: 'Command rate limit exceeded. Slow down.' } });
+        antiCheat.recordIncident({
+          roomId: conn.roomId || 'GLOBAL',
+          empireId: conn.empireId || 'anonymous',
+          uid: conn.uid,
+          category: 'RATE_BURST',
+          severity: 'warn',
+          detail: `Exceeded 25 WS frames in 2s (${conn.msgCountWindow} frames)`,
+          actionTaken: 'Throttled frame & logged strike',
+          strikeWeight: 2,
+        });
+        sendToConn(conn, { type: 'error', payload: { message: 'Command rate limit exceeded. Slow down.' } });
         return;
       }
 
-      let msg: ClientWsMessage;
+      let parsedRaw: unknown;
       try {
-        msg = JSON.parse(rawData.toString()) as ClientWsMessage;
+        parsedRaw = JSON.parse(rawData.toString());
       } catch {
-        sendToSocket(ws, { type: 'error', payload: { message: 'Malformed command frame.' } });
+        sendToConn(conn, { type: 'error', payload: { message: 'Malformed command frame.' } });
         return;
       }
 
+      // 1. Handle ECDH P-256 Key Exchange
+      if (
+        parsedRaw &&
+        typeof parsedRaw === 'object' &&
+        (parsedRaw as { type?: unknown }).type === 'e2ee:hello'
+      ) {
+        const clientPub = (parsedRaw as { payload?: { pubKeyB64?: unknown } }).payload?.pubKeyB64;
+        if (typeof clientPub !== 'string' || clientPub.length < 40 || clientPub.length > 512) {
+          sendToConn(conn, { type: 'error', payload: { message: 'Invalid E2EE public key.' } });
+          return;
+        }
+        try {
+          const serverPair = await generateEcdhKeyPair();
+          conn.aesKey = await deriveAesGcmKey(serverPair.privateKey, clientPub);
+          conn.lastInboundSeq = 0;
+          conn.outboundSeq = 0;
+          conn.e2eeReady = false;
+          sendToConn(conn, {
+            type: 'e2ee:ack',
+            payload: {
+              pubKeyB64: serverPair.publicKeyB64,
+            },
+          });
+        } catch {
+          sendToConn(conn, { type: 'error', payload: { message: 'E2EE handshake failed.' } });
+        }
+        return;
+      }
+
+      // 2. Unwrap Encrypted AES-256-GCM Envelope when E2EE key is negotiated
+      let msgObj: unknown = parsedRaw;
+      if (isE2eeEnvelope(parsedRaw)) {
+        if (!conn.aesKey) {
+          sendToConn(conn, { type: 'error', payload: { message: 'Complete E2EE handshake before encrypted frames.' } });
+          return;
+        }
+        if (parsedRaw.seq <= conn.lastInboundSeq) {
+          antiCheat.recordIncident({
+            roomId: conn.roomId || 'GLOBAL',
+            empireId: conn.empireId || 'anonymous',
+            uid: conn.uid,
+            category: 'REPLAY_SEQ',
+            severity: 'high',
+            detail: `Out-of-order or replayed E2EE sequence (got ${parsedRaw.seq}, expected > ${conn.lastInboundSeq})`,
+            actionTaken: 'Rejected frame + recorded strike',
+            strikeWeight: 4,
+          });
+          sendToConn(conn, { type: 'error', payload: { message: 'Replay/sequence check failed.' } });
+          return;
+        }
+        try {
+          const unwrapped = await decryptEnvelope<ClientWsMessage | E2eeHandshakeMessage>(
+            conn.aesKey,
+            parsedRaw,
+            'c2s'
+          );
+          msgObj = unwrapped.data;
+          conn.lastInboundSeq = unwrapped.seq;
+          conn.e2eeReady = true;
+        } catch {
+          antiCheat.recordIncident({
+            roomId: conn.roomId || 'GLOBAL',
+            empireId: conn.empireId || 'anonymous',
+            uid: conn.uid,
+            category: 'REPLAY_SEQ',
+            severity: 'high',
+            detail: 'AES-GCM authentication tag verification failed',
+            actionTaken: 'Rejected tampered frame',
+            strikeWeight: 5,
+          });
+          sendToConn(conn, { type: 'error', payload: { message: 'Encrypted frame integrity failure.' } });
+          return;
+        }
+      } else if (conn.aesKey && conn.e2eeReady) {
+        sendToConn(conn, { type: 'error', payload: { message: 'Encrypted tunnel active; plaintext commands rejected.' } });
+        return;
+      }
+
+      if (msgObj && typeof msgObj === 'object' && (msgObj as { type?: unknown }).type === 'e2ee:ready') {
+        conn.e2eeReady = true;
+        return;
+      }
+
+      const msg = msgObj as ClientWsMessage;
       if (!msg || typeof msg.type !== 'string') return;
 
       if (msg.type === 'room:join') {
         const rawIdToken = typeof msg.payload?.idToken === 'string' ? msg.payload.idToken.trim() : '';
         if (!rawIdToken) {
-          sendToSocket(ws, {
+          sendToConn(conn, {
             type: 'error',
             payload: { message: 'Please sign up or sign in with Google before entering the realm.' },
           });
@@ -434,7 +688,7 @@ async function startServer() {
             throw new Error('Unverified email');
           }
         } catch {
-          sendToSocket(ws, {
+          sendToConn(conn, {
             type: 'error',
             payload: { message: 'Account verification expired or invalid. Please sign in again.' },
           });
@@ -444,24 +698,51 @@ async function startServer() {
         const isAdminCaller = decoded.email.toLowerCase() === ADMIN_EMAIL;
         const claimAdminCitadel = Boolean(msg.payload.claimAdminCitadel && isAdminCaller);
 
+        let sanitizedSaved = msg.payload.savedProfile;
+        if (sanitizedSaved) {
+          const sealStatus = antiCheat.verifyProfileSeal(decoded.uid, sanitizedSaved);
+          if (sealStatus === 'tampered') {
+            antiCheat.recordIncident({
+              roomId: msg.payload.roomId || 'VALORIA-1',
+              empireId: sanitizedSaved.uid || decoded.uid,
+              uid: decoded.uid,
+              category: 'TAMPERED_SEAL',
+              severity: 'critical',
+              detail: 'Profile HMAC seal mismatch detected on realm join.',
+              actionTaken: 'Clamped profile values to safe baseline & flagged account',
+              strikeWeight: 6,
+            });
+            sanitizedSaved = antiCheat.clampUntrustedSavedProfile(decoded.uid, sanitizedSaved, true);
+          } else if (sealStatus === 'legacy_unsealed') {
+            sanitizedSaved = antiCheat.clampUntrustedSavedProfile(decoded.uid, sanitizedSaved, false);
+          }
+        }
+
         const result = engine.joinRoom({
           roomId: msg.payload.roomId,
           playerName: msg.payload.playerName,
           bannerColor: msg.payload.bannerColor,
           sessionToken: msg.payload.sessionToken,
           firebaseUid: decoded.uid,
-          savedProfile: msg.payload.savedProfile,
+          savedProfile: sanitizedSaved,
           claimAdminCitadel,
         });
         conn.roomId = result.room.roomId;
         conn.sessionToken = result.sessionToken;
         conn.empireId = result.playerEmpireId;
+        conn.uid = decoded.uid;
 
-        sendToSocket(ws, {
+        const joinedEmpire = result.room.empires.get(result.playerEmpireId);
+        const seal = joinedEmpire
+          ? antiCheat.signEmpireSeal(decoded.uid, result.room.roomId, joinedEmpire)
+          : '';
+
+        sendToConn(conn, {
           type: 'room:joined',
           payload: {
             sessionToken: result.sessionToken,
             playerEmpireId: result.playerEmpireId,
+            profileSeal: seal,
             snapshot: engine.getSnapshot(result.room),
           },
         });
@@ -469,17 +750,42 @@ async function startServer() {
       }
 
       if (!conn.roomId || !conn.sessionToken) {
-        sendToSocket(ws, { type: 'error', payload: { message: 'Join a realm room first.' } });
+        sendToConn(conn, { type: 'error', payload: { message: 'Join a realm room first.' } });
         return;
       }
 
       const auth = engine.getEmpireBySession(conn.roomId, conn.sessionToken);
       if (!auth) {
-        sendToSocket(ws, { type: 'error', payload: { message: 'Session expired. Rejoin realm.' } });
+        sendToConn(conn, { type: 'error', payload: { message: 'Session expired. Rejoin realm.' } });
         return;
       }
 
       const { room, empire } = auth;
+      const quarantineReason = antiCheat.isQuarantined(empire.id, conn.uid);
+      if (quarantineReason) {
+        sendToConn(conn, {
+          type: 'error',
+          payload: { message: `Account under Anti-Cheat Quarantine: ${quarantineReason}` },
+        });
+        return;
+      }
+
+      const validationError = antiCheat.validateClientCommand(msg);
+      if (validationError) {
+        antiCheat.recordIncident({
+          roomId: room.roomId,
+          empireId: empire.id,
+          uid: conn.uid,
+          category: 'BOUNDS_EXPLOIT',
+          severity: 'high',
+          detail: `Invalid bounds on ${msg.type}: ${validationError}`,
+          actionTaken: 'Rejected command & added strike',
+          strikeWeight: 3,
+        });
+        sendToConn(conn, { type: 'error', payload: { message: validationError } });
+        return;
+      }
+
       let err: string | null = null;
 
       switch (msg.type) {
@@ -503,6 +809,12 @@ async function startServer() {
           break;
         case 'hero:recruit':
           err = engine.recruitHero(room, empire, msg.payload.heroId);
+          break;
+        case 'hero:unlock_cards':
+          err = engine.unlockHeroByCards(room, empire, msg.payload.heroId);
+          break;
+        case 'hero:promote_star':
+          err = engine.promoteHeroStar(room, empire, msg.payload.heroId);
           break;
         case 'hero:tavern_summon':
           err = engine.tavernSummon(room, empire, msg.payload.useScroll);
@@ -599,16 +911,20 @@ async function startServer() {
       }
 
       if (err) {
-        sendToSocket(ws, { type: 'error', payload: { message: err } });
+        sendToConn(conn, { type: 'error', payload: { message: err } });
       } else {
-        const snapPayload = JSON.stringify({
+        const syncMsg: ServerWsMessage = {
           type: 'realm:sync',
           payload: engine.getSnapshot(room),
-        } satisfies ServerWsMessage);
+        };
         for (const c of connections) {
           if (c.roomId === room.roomId && c.ws.readyState === WebSocket.OPEN) {
-            c.ws.send(snapPayload);
+            sendToConn(c, syncMsg);
           }
+        }
+        if (conn.uid) {
+          const freshSeal = antiCheat.signEmpireSeal(conn.uid, room.roomId, empire);
+          sendToConn(conn, { type: 'profile:seal', payload: { seal: freshSeal } });
         }
       }
     });

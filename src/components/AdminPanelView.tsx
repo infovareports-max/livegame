@@ -36,11 +36,13 @@ import {
 import {
   ADMIN_EMAIL,
   AdminEmpireMutation,
+  AdminSecuritySnapshot,
   AiAccessRequestRecord,
   Alliance,
   BattleReport,
   DragonAspect,
   EmpireClass,
+  HERO_CONFIGS,
   ResourceBag,
   RoomSummary,
   SavedProfilePayload,
@@ -108,10 +110,14 @@ export function AdminPanelView({
   const [selectedRoomId, setSelectedRoomId] = useState<string>(currentRoomId || 'VALORIA-1');
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(false);
-  const [subTab, setSubTab] = useState<'live' | 'firestore' | 'ai_requests'>('live');
+  const [subTab, setSubTab] = useState<'live' | 'firestore' | 'ai_requests' | 'security'>('live');
   const [selectedEmpireId, setSelectedEmpireId] = useState<string>('admin_sovereign');
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [mutating, setMutating] = useState(false);
+
+  // Security & Anti-Cheat State
+  const [securitySnapshot, setSecuritySnapshot] = useState<AdminSecuritySnapshot | null>(null);
+  const [securityLoading, setSecurityLoading] = useState(false);
 
   // Custom Workbench Inputs
   const [customGold, setCustomGold] = useState('5000');
@@ -234,6 +240,48 @@ export function AdminPanelView({
     }
   }, []);
 
+  const loadSecuritySnapshot = useCallback(async () => {
+    if (!isVerifiedAdminGmail) return;
+    const idToken = await getFreshIdToken();
+    if (!idToken) return;
+    setSecurityLoading(true);
+    try {
+      const res = await fetch('/api/admin/security', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as AdminSecuritySnapshot;
+      setSecuritySnapshot(data);
+    } finally {
+      setSecurityLoading(false);
+    }
+  }, [isVerifiedAdminGmail]);
+
+  const handleSecurityAction = async (
+    action: 'quarantine' | 'unquarantine' | 'clear_incidents',
+    empireId?: string
+  ) => {
+    const idToken = await getFreshIdToken();
+    if (!idToken) return;
+    setMutating(true);
+    try {
+      const res = await fetch('/api/admin/security/action', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ action, empireId }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { ok?: boolean; snapshot?: AdminSecuritySnapshot };
+      if (data.snapshot) setSecuritySnapshot(data.snapshot);
+      setActionMessage(`Security action applied: ${action}`);
+    } finally {
+      setMutating(false);
+    }
+  };
+
   useEffect(() => {
     if (!isVerifiedAdminGmail) return;
     if (subTab === 'firestore') {
@@ -269,7 +317,12 @@ export function AdminPanelView({
       );
       return () => unsub();
     }
-  }, [isVerifiedAdminGmail, subTab, runDiagnostics]);
+    if (subTab === 'security') {
+      void loadSecuritySnapshot();
+      const t = setInterval(() => void loadSecuritySnapshot(), 5000);
+      return () => clearInterval(t);
+    }
+  }, [isVerifiedAdminGmail, subTab, runDiagnostics, loadSecuritySnapshot]);
 
   const applyMutation = async (
     targetEmpireId: string,
@@ -657,6 +710,18 @@ export function AdminPanelView({
                 <Brain className="w-3.5 h-3.5" />
                 AI Unlock Requests {pendingAiCount > 0 ? `(${pendingAiCount})` : ''}
               </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('security')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                  subTab === 'security'
+                    ? 'bg-[#10B981] text-[#0B0D12]'
+                    : 'bg-[#151A24] text-[#989EA9] hover:text-[#ECE6D8]'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Security &amp; Anti-Cheat
+              </button>
             </div>
           </div>
 
@@ -694,7 +759,7 @@ export function AdminPanelView({
                         </div>
                         <div className="text-[11px] font-mono-num text-[#989EA9]">
                           ({emp.x}, {emp.y}) · Keep Lv.{emp.keepLevel} · Wyrm T{emp.dragonLevel} ·{' '}
-                          {emp.unlockedHeroes}/9 Heroes
+                          {emp.unlockedHeroes}/{Object.keys(HERO_CONFIGS).length} Heroes
                         </div>
                       </div>
                     </div>
@@ -801,7 +866,7 @@ export function AdminPanelView({
                     <div className="font-semibold text-[#ECE6D8] truncate">{p.displayName}</div>
                     <div className="text-[11px] font-mono-num text-[#989EA9]">
                       Room {p.roomId} · Keep Lv.{p.keepLevel} · Wyrm T{p.dragonLevel} ·{' '}
-                      {p.unlockedHeroes.length}/9 Heroes
+                      {p.unlockedHeroes.length}/{Object.keys(HERO_CONFIGS).length} Heroes
                     </div>
                     <div className="text-[10px] font-mono-num text-[#989EA9]/80 truncate">
                       UID: {p.uid}
@@ -952,6 +1017,161 @@ export function AdminPanelView({
                   Grant AI Access Directly
                 </button>
               </form>
+            </div>
+          )}
+
+          {subTab === 'security' && (
+            <div className="p-4 space-y-4 max-h-[540px] overflow-y-auto">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#10B981] flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4" />
+                  End-to-End Encryption &amp; Authoritative Anti-Cheat Telemetry
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={mutating}
+                    onClick={() => void handleSecurityAction('clear_incidents')}
+                    className="px-2.5 py-1 rounded bg-[#0B0D12] border border-white/15 text-[11px] text-[#ECE6D8] hover:border-[#DC2626] cursor-pointer"
+                  >
+                    Clear Log
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadSecuritySnapshot()}
+                    className="px-2.5 py-1 rounded bg-[#0B0D12] border border-white/15 text-[11px] text-[#ECE6D8] hover:border-[#10B981] flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${securityLoading ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
+              </div>
+
+              {securitySnapshot ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/10">
+                      <div className="text-[#989EA9] text-[11px]">E2EE Active Tunnels</div>
+                      <div className="font-mono-num text-base font-bold text-[#10B981] mt-0.5">
+                        {securitySnapshot.e2eeActiveConnections} / {securitySnapshot.totalActiveConnections}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/10">
+                      <div className="text-[#989EA9] text-[11px]">HMAC Profile Seal Key</div>
+                      <div className="font-mono-num text-xs font-semibold text-[#D4AF37] mt-1">
+                        {securitySnapshot.signingKeyMode === 'persistent_env'
+                          ? 'Persistent Env Key'
+                          : 'Ephemeral Dev Key'}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/10">
+                      <div className="text-[#989EA9] text-[11px]">Quarantined Empires</div>
+                      <div className="font-mono-num text-base font-bold text-[#FCA5A5] mt-0.5">
+                        {securitySnapshot.quarantinedEmpires.length}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Quarantined Empires */}
+                  {securitySnapshot.quarantinedEmpires.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold text-[#FCA5A5]">Quarantined Accounts</h3>
+                      {securitySnapshot.quarantinedEmpires.map((q) => (
+                        <div
+                          key={q.empireId}
+                          className="p-3 rounded-lg bg-[#DC2626]/10 border border-[#DC2626]/40 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <div className="font-mono-num font-semibold text-[#ECE6D8]">{q.empireId}</div>
+                            <div className="text-[11px] text-[#989EA9]">
+                              {q.strikes} strikes · {q.reason}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={mutating}
+                            onClick={() => void handleSecurityAction('unquarantine', q.empireId)}
+                            className="px-3 py-1 rounded bg-[#10B981] text-[#0B0D12] text-[11px] font-semibold cursor-pointer"
+                          >
+                            Unquarantine
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Strike Ledger */}
+                  {securitySnapshot.strikeLedger.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-semibold text-[#F59E0B]">Active Strike Ledger</h3>
+                      <div className="space-y-1.5">
+                        {securitySnapshot.strikeLedger.map((s) => (
+                          <div
+                            key={s.key}
+                            className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div>
+                              <span className="font-mono-num font-semibold text-[#ECE6D8]">{s.key}</span>
+                              <span className="text-[#F59E0B] ml-2 font-mono-num">({s.strikes} strikes)</span>
+                              <div className="text-[11px] text-[#989EA9]">{s.lastReason}</div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={mutating}
+                              onClick={() => void handleSecurityAction('quarantine', s.key)}
+                              className="px-2.5 py-1 rounded bg-[#DC2626]/20 border border-[#DC2626]/40 text-[#FCA5A5] text-[11px] font-semibold cursor-pointer"
+                            >
+                              Quarantine
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Anti-Cheat Incident Feed */}
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-semibold text-[#ECE6D8]">
+                      Recent Security &amp; Anti-Cheat Incidents ({securitySnapshot.incidents.length})
+                    </h3>
+                    {securitySnapshot.incidents.length === 0 ? (
+                      <p className="text-xs text-[#989EA9]">
+                        Zero tampering, replay, rate-burst, or origin violations detected.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {securitySnapshot.incidents.slice(0, 25).map((inc) => (
+                          <div
+                            key={inc.id}
+                            className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-[11px] space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`font-bold ${
+                                  inc.severity === 'critical'
+                                    ? 'text-[#FCA5A5]'
+                                    : inc.severity === 'high'
+                                      ? 'text-[#F59E0B]'
+                                      : 'text-[#38BDF8]'
+                                }`}
+                              >
+                                [{inc.category}] {inc.empireId}
+                              </span>
+                              <span className="font-mono-num text-[#989EA9]">
+                                {new Date(inc.timestamp).toLocaleTimeString()}
+                              </span>
+                            </div>
+                            <div className="text-[#ECE6D8]">{inc.detail}</div>
+                            <div className="text-[#989EA9]">Action: {inc.actionTaken}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-[#989EA9]">Loading security telemetry...</p>
+              )}
             </div>
           )}
         </div>
@@ -1285,13 +1505,13 @@ export function AdminPanelView({
                     void applyMutation(
                       selectedEmpire.id,
                       { unlockAllHeroes: true },
-                      'Unlocked all 9 Heroes'
+                      `Unlocked all ${Object.keys(HERO_CONFIGS).length} Heroes`
                     )
                   }
                   className="py-2 px-3 rounded-lg bg-[#0B0D12] hover:bg-[#1C2230] border border-white/15 text-[#ECE6D8] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  Unlock All 9 Heroes
+                  Unlock All {Object.keys(HERO_CONFIGS).length} Heroes
                 </button>
                 <button
                   type="button"

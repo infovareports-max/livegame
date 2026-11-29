@@ -37,7 +37,9 @@ export type HeroId =
   | 'lionheart'
   | 'beastQueen'
   | 'immortal'
-  | 'ignis';
+  | 'ignis'
+  | 'lyra'
+  | 'evelyn';
 
 export type HeroRarity = 'Rare' | 'Epic' | 'Legendary';
 export type SkillRange = 'Short' | 'Medium' | 'Long';
@@ -136,7 +138,24 @@ export interface HeroState {
   unlocked: boolean;
   level: number;
   xp: number;
+  cards: number;
+  stars: number;
   assignedMarchId: string | null;
+}
+
+export interface TavernSummonResult {
+  id: string;
+  heroId: HeroId;
+  heroName: string;
+  rarity: HeroRarity;
+  isFullUnlock: boolean;
+  cardsAwarded: number;
+  totalCards: number;
+  requiredCards: number;
+  bonusMedals: number;
+  isPity: boolean;
+  pityCounter: number;
+  luckRollPct: number;
 }
 
 export interface DragonState {
@@ -182,6 +201,7 @@ export interface Empire {
   wallTraps: WallTrapBag;
   forgedGear: ForgedGearState;
   heroes: Record<HeroId, HeroState>;
+  tavernPity: number;
   dragon: DragonState;
   allianceId: string | null;
   wallHp: number;
@@ -225,8 +245,12 @@ export interface SavedProfilePayload {
   buildingLayout: Record<string, CitadelSlotCoord>;
   researchLevels: Record<string, number>;
   unlockedHeroes: string[];
+  heroCards: Record<string, number>;
+  heroStars: Record<string, number>;
+  tavernPity: number;
   claimedQuests: string[];
   dailyQuests: DailyQuestProgress;
+  profileSeal?: string;
 }
 
 export type AiAccessStatus = 'none' | 'pending' | 'approved' | 'rejected';
@@ -342,6 +366,16 @@ export interface BattleLogEntry {
   kind: 'clash' | 'skill' | 'dragon' | 'victory';
 }
 
+export interface BattleRoundFx {
+  timestamp: number;
+  round: number;
+  atkDmg: number;
+  defDmg: number;
+  dragonBreathDmg: number;
+  skillHeroId: HeroId | null;
+  skillSide: 'attacker' | 'defender' | null;
+}
+
 export interface ActiveBattle {
   id: string;
   x: number;
@@ -352,8 +386,41 @@ export interface ActiveBattle {
   attacker: BattleParticipantSide;
   defender: BattleParticipantSide;
   logs: BattleLogEntry[];
+  lastRoundFx?: BattleRoundFx;
   resolved: boolean;
   winnerSide: 'attacker' | 'defender' | null;
+}
+
+export interface AntiCheatIncident {
+  id: string;
+  timestamp: number;
+  roomId: string;
+  empireId: string;
+  uid: string | null;
+  category: 'TAMPERED_SEAL' | 'REPLAY_SEQ' | 'RATE_BURST' | 'BOUNDS_EXPLOIT' | 'ORIGIN_REJECTED';
+  severity: 'warn' | 'high' | 'critical';
+  detail: string;
+  actionTaken: string;
+}
+
+export interface AdminSecuritySnapshot {
+  e2eeActiveConnections: number;
+  totalActiveConnections: number;
+  quarantinedEmpires: Array<{
+    empireId: string;
+    uid: string | null;
+    strikes: number;
+    quarantinedAt: number;
+    reason: string;
+  }>;
+  strikeLedger: Array<{
+    key: string;
+    strikes: number;
+    lastReason: string;
+    updatedAt: number;
+  }>;
+  incidents: AntiCheatIncident[];
+  signingKeyMode: 'persistent_env' | 'ephemeral_dev';
 }
 
 export interface BattleReport {
@@ -539,6 +606,8 @@ export const ARTWORK_PATHS = {
   heroImmortal: '/src/assets/images/hero_immortal_zhou_1795846515697.jpg',
   heroRozen: '/src/assets/images/hero_rozen_mage_1795846515195.jpg',
   heroIgnis: '/src/assets/images/hero_archmage_ignis_1795846516679.jpg',
+  heroLyra: '/src/assets/images/hero_valkyrie_lyra_1795945590115.jpg',
+  heroEvelyn: '/src/assets/images/hero_lady_evelyn_1795945591231.jpg',
   buildingBarracks: '/src/assets/images/building_barracks_art_1795845418390.jpg',
   buildingAcademy: '/src/assets/images/building_academy_art_1795845418219.jpg',
   buildingEconomy: '/src/assets/images/building_economy_art_1795845419121.jpg',
@@ -948,11 +1017,38 @@ export const TROOP_CONFIGS: Record<TroopType, TroopConfig> = {
   },
 };
 
+export const HERO_CARD_UNLOCK_BY_RARITY: Record<HeroRarity, number> = {
+  Rare: 15,
+  Epic: 30,
+  Legendary: 50,
+};
+
+export const TAVERN_PITY_LIMIT = 12;
+
+export const HARD_SUMMON_ODDS = [
+  { label: 'Legendary Direct Hero', chancePct: 0.8, rarity: 'Legendary' as HeroRarity, detail: 'Instant Hero Unlock' },
+  { label: 'Legendary Hero Cards (+5)', chancePct: 1.5, rarity: 'Legendary' as HeroRarity, detail: '+5 Legendary Cards' },
+  { label: 'Epic Direct Hero', chancePct: 3.5, rarity: 'Epic' as HeroRarity, detail: 'Instant Hero Unlock' },
+  { label: 'Epic Hero Cards (+4)', chancePct: 11.5, rarity: 'Epic' as HeroRarity, detail: '+4 Epic Cards' },
+  { label: 'Rare Hero Cards (+5)', chancePct: 47.0, rarity: 'Rare' as HeroRarity, detail: '+5 Rare Cards' },
+  { label: 'Shard & Wisdom Pack (+2 Cards)', chancePct: 35.7, rarity: 'Rare' as HeroRarity, detail: '+2 Cards · +15 Medals' },
+] as const;
+
+export function getHeroStarPromoteCost(currentStars: number): { cards: number; medals: number } {
+  const safe = Math.max(1, Math.min(5, Math.floor(currentStars)));
+  return {
+    cards: 15 + safe * 15,
+    medals: 20 + safe * 20,
+  };
+}
+
 export interface HeroConfig {
   id: HeroId;
   name: string;
   title: string;
+  gender: 'female' | 'male';
   rarity: HeroRarity;
+  cardCost: number;
   skillRange: SkillRange;
   specialty: string;
   portrait: string;
@@ -969,7 +1065,9 @@ export const HERO_CONFIGS: Record<HeroId, HeroConfig> = {
     id: 'aldric',
     name: 'Marshal Aldric',
     title: 'Bastion of the Iron Gate',
+    gender: 'male',
     rarity: 'Rare',
+    cardCost: 15,
     skillRange: 'Short',
     specialty: 'Infantry & Siege Defense',
     portrait: ARTWORK_PATHS.heroAldric,
@@ -984,7 +1082,9 @@ export const HERO_CONFIGS: Record<HeroId, HeroConfig> = {
     id: 'cael',
     name: 'Tactician Cael',
     title: 'Master of Blackfeather',
+    gender: 'male',
     rarity: 'Rare',
+    cardCost: 15,
     skillRange: 'Long',
     specialty: 'Archers & March Tempo',
     portrait: ARTWORK_PATHS.heroCael,
@@ -999,7 +1099,9 @@ export const HERO_CONFIGS: Record<HeroId, HeroConfig> = {
     id: 'seraphina',
     name: 'General Seraphina',
     title: 'Scion of Wyrmfire',
+    gender: 'female',
     rarity: 'Epic',
+    cardCost: 30,
     skillRange: 'Medium',
     specialty: 'Dragon Synergy & Cavalry',
     portrait: ARTWORK_PATHS.heroSeraphina,
@@ -1014,7 +1116,9 @@ export const HERO_CONFIGS: Record<HeroId, HeroConfig> = {
     id: 'rozen',
     name: 'Rozen the Enchantress',
     title: 'Sovereign of Ice & Flame',
+    gender: 'female',
     rarity: 'Epic',
+    cardCost: 30,
     skillRange: 'Long',
     specialty: 'Legion Healing & Hybrid Magic',
     portrait: ARTWORK_PATHS.heroRozen,
@@ -1025,11 +1129,47 @@ export const HERO_CONFIGS: Record<HeroId, HeroConfig> = {
     skillDescription: 'Restores 18% Legion Morale while scorching opposing ranks.',
     skillCooldownSeconds: 10,
   },
+  evelyn: {
+    id: 'evelyn',
+    name: 'Lady Evelyn',
+    title: 'Frostblade Duchess',
+    gender: 'female',
+    rarity: 'Epic',
+    cardCost: 30,
+    skillRange: 'Medium',
+    specialty: 'Frost Vanguard & Wall Precision',
+    portrait: ARTWORK_PATHS.heroEvelyn,
+    unlockKeepLevel: 2,
+    recruitCost: { food: 350, timber: 300, iron: 360, gold: 480 },
+    passiveBonus: '+24% Infantry & Archer Crit Damage',
+    skillName: 'Glacial Tempest',
+    skillDescription: 'Slices enemy formations with shimmering frost blades and weakens defenses.',
+    skillCooldownSeconds: 9,
+  },
+  lyra: {
+    id: 'lyra',
+    name: 'Valkyrie Lyra',
+    title: 'Empress of Crimson Dawn',
+    gender: 'female',
+    rarity: 'Legendary',
+    cardCost: 50,
+    skillRange: 'Medium',
+    specialty: 'Sunfire Cavalry & Royal Guard',
+    portrait: ARTWORK_PATHS.heroLyra,
+    unlockKeepLevel: 3,
+    recruitCost: { food: 480, timber: 360, iron: 520, gold: 740 },
+    passiveBonus: '+34% All Legion Attack & +20% Wyrm Fury',
+    skillName: 'Solar Valkyrie Descent',
+    skillDescription: 'Strikes the battlefield in golden winged light, dealing massive radiant damage.',
+    skillCooldownSeconds: 9,
+  },
   blackPrince: {
     id: 'blackPrince',
     name: 'Black Prince Vane',
     title: 'Reign of Chaos Conqueror',
+    gender: 'male',
     rarity: 'Legendary',
+    cardCost: 50,
     skillRange: 'Medium',
     specialty: 'Cavalry Blitz & Territory Siege',
     portrait: ARTWORK_PATHS.heroBlackPrince,
@@ -1044,7 +1184,9 @@ export const HERO_CONFIGS: Record<HeroId, HeroConfig> = {
     id: 'lionheart',
     name: 'Lionheart Cedric',
     title: 'Crusader King',
+    gender: 'male',
     rarity: 'Legendary',
+    cardCost: 50,
     skillRange: 'Short',
     specialty: 'Unbreakable Infantry Phalanx',
     portrait: ARTWORK_PATHS.heroLionheart,
@@ -1059,7 +1201,9 @@ export const HERO_CONFIGS: Record<HeroId, HeroConfig> = {
     id: 'beastQueen',
     name: 'Beast Queen Freya',
     title: 'Huntress of the Frost Peaks',
+    gender: 'female',
     rarity: 'Legendary',
+    cardCost: 50,
     skillRange: 'Long',
     specialty: 'Frost Archers & Ambush',
     portrait: ARTWORK_PATHS.heroBeastQueen,
@@ -1074,7 +1218,9 @@ export const HERO_CONFIGS: Record<HeroId, HeroConfig> = {
     id: 'immortal',
     name: 'The Immortal Zhou',
     title: 'Undying Dragon General',
+    gender: 'male',
     rarity: 'Legendary',
+    cardCost: 50,
     skillRange: 'Short',
     specialty: 'All-Troop Command & Counterstrike',
     portrait: ARTWORK_PATHS.heroImmortal,
@@ -1089,7 +1235,9 @@ export const HERO_CONFIGS: Record<HeroId, HeroConfig> = {
     id: 'ignis',
     name: 'Archmage Ignis',
     title: 'Lord of Volcanic Siege',
+    gender: 'male',
     rarity: 'Legendary',
+    cardCost: 50,
     skillRange: 'Long',
     specialty: 'Siege Bombardment & Wyrmfire',
     portrait: ARTWORK_PATHS.heroIgnis,
@@ -1179,6 +1327,7 @@ export interface SovereignQuest {
   medals: number;
   gold: number;
   diamonds: number;
+  heroCards: number;
 }
 
 export const SOVEREIGN_QUESTS: SovereignQuest[] = [
@@ -1186,56 +1335,61 @@ export const SOVEREIGN_QUESTS: SovereignQuest[] = [
     id: 'q_keep_2',
     title: 'Raise the Citadel Keep',
     description: 'Upgrade your Castle Keep to Level 2 or higher.',
-    rewardText: '+2 Scrolls · +25 Crystals · +100 Diamonds',
+    rewardText: '+2 Scrolls · +5 Hero Cards · +100 Diamonds',
     scrolls: 2,
     crystals: 25,
     medals: 10,
     gold: 200,
     diamonds: 100,
+    heroCards: 5,
   },
   {
     id: 'q_class',
     title: 'Choose Your Sovereign Class',
     description: 'Select Farmer, Raider, or Trader at the Class Guild.',
-    rewardText: '+2 Scrolls · +20 Medals · +100 Diamonds',
+    rewardText: '+2 Scrolls · +5 Hero Cards · +100 Diamonds',
     scrolls: 2,
     crystals: 15,
     medals: 20,
     gold: 250,
     diamonds: 100,
+    heroCards: 5,
   },
   {
     id: 'q_army_400',
     title: 'Assemble an Imperial Legion',
     description: 'Reach 400+ total troops in your Citadel garrison.',
-    rewardText: '+3 Scrolls · +30 Crystals · +150 Diamonds',
+    rewardText: '+3 Scrolls · +8 Hero Cards · +150 Diamonds',
     scrolls: 3,
     crystals: 30,
     medals: 25,
     gold: 300,
     diamonds: 150,
+    heroCards: 8,
   },
   {
     id: 'q_dragon_2',
     title: 'Awaken the Wyrm',
     description: 'Empower your War Dragon to Tier 2 at the Dragon Altar.',
-    rewardText: '+3 Scrolls · +40 Crystals · +150 Diamonds',
+    rewardText: '+3 Scrolls · +8 Hero Cards · +150 Diamonds',
     scrolls: 3,
     crystals: 40,
     medals: 30,
     gold: 350,
     diamonds: 150,
+    heroCards: 8,
   },
   {
     id: 'q_heroes_3',
     title: 'Council of Heroes',
-    description: 'Unlock at least 3 Hero Commanders via The Tavern or direct recruitment.',
-    rewardText: '+4 Scrolls · +50 Medals · +200 Diamonds',
+    description: 'Unlock at least 3 Hero Commanders via Hero Cards or Tavern Summons.',
+    rewardText: '+4 Scrolls · +12 Hero Cards · +200 Diamonds',
     scrolls: 4,
     crystals: 35,
     medals: 50,
     gold: 500,
     diamonds: 200,
+    heroCards: 12,
   },
 ];
 
@@ -1251,6 +1405,7 @@ export interface DailyQuestDef {
   crystals: number;
   medals: number;
   gold: number;
+  heroCards: number;
 }
 
 export const DAILY_QUESTS: DailyQuestDef[] = [
@@ -1260,12 +1415,13 @@ export const DAILY_QUESTS: DailyQuestDef[] = [
     description: 'Start or finish 2 Citadel building upgrades today.',
     metric: 'upgradesCompleted',
     target: 2,
-    rewardText: '+80 Diamonds · +1 Scroll · +300 Gold',
+    rewardText: '+80 Diamonds · +3 Hero Cards · +1 Scroll',
     diamonds: 80,
     scrolls: 1,
     crystals: 10,
     medals: 10,
     gold: 300,
+    heroCards: 3,
   },
   {
     id: 'dq_train',
@@ -1273,12 +1429,13 @@ export const DAILY_QUESTS: DailyQuestDef[] = [
     description: 'Train 50 or more troops across Barracks, Stables, or Archery.',
     metric: 'troopsTrained',
     target: 50,
-    rewardText: '+75 Diamonds · +15 Crystals · +250 Gold',
+    rewardText: '+75 Diamonds · +3 Hero Cards · +15 Crystals',
     diamonds: 75,
     scrolls: 0,
     crystals: 15,
     medals: 12,
     gold: 250,
+    heroCards: 3,
   },
   {
     id: 'dq_march',
@@ -1286,12 +1443,13 @@ export const DAILY_QUESTS: DailyQuestDef[] = [
     description: 'Dispatch 2 marches onto the 3D World Map.',
     metric: 'marchesSent',
     target: 2,
-    rewardText: '+70 Diamonds · +15 Medals · +250 Gold',
+    rewardText: '+70 Diamonds · +3 Hero Cards · +15 Medals',
     diamonds: 70,
     scrolls: 0,
     crystals: 12,
     medals: 15,
     gold: 250,
+    heroCards: 3,
   },
   {
     id: 'dq_gather',
@@ -1299,12 +1457,13 @@ export const DAILY_QUESTS: DailyQuestDef[] = [
     description: 'Gather 600+ total resources from World Map resource veins.',
     metric: 'resourcesGathered',
     target: 600,
-    rewardText: '+90 Diamonds · +1 Scroll · +400 Gold',
+    rewardText: '+90 Diamonds · +4 Hero Cards · +1 Scroll',
     diamonds: 90,
     scrolls: 1,
     crystals: 15,
     medals: 15,
     gold: 400,
+    heroCards: 4,
   },
   {
     id: 'dq_trade',
@@ -1312,12 +1471,13 @@ export const DAILY_QUESTS: DailyQuestDef[] = [
     description: 'Complete 1 Market Exchange or Trade Caravan deal.',
     metric: 'tradeActions',
     target: 1,
-    rewardText: '+65 Diamonds · +10 Crystals · +350 Gold',
+    rewardText: '+65 Diamonds · +2 Hero Cards · +10 Crystals',
     diamonds: 65,
     scrolls: 0,
     crystals: 10,
     medals: 10,
     gold: 350,
+    heroCards: 2,
   },
   {
     id: 'dq_combat',
@@ -1325,12 +1485,13 @@ export const DAILY_QUESTS: DailyQuestDef[] = [
     description: 'Engage 1 PvP/Sanctuary battle or strike a World Boss Dragon.',
     metric: 'bossOrPvpBattles',
     target: 1,
-    rewardText: '+120 Diamonds · +2 Scrolls · +30 Crystals',
+    rewardText: '+120 Diamonds · +6 Hero Cards · +2 Scrolls',
     diamonds: 120,
     scrolls: 2,
     crystals: 30,
     medals: 25,
     gold: 500,
+    heroCards: 6,
   },
 ];
 
@@ -1432,6 +1593,8 @@ export type ClientWsMessage =
   | { type: 'troop:train'; payload: { troopType: TroopType; count: number } }
   | { type: 'tech:research'; payload: { techId: TechId } }
   | { type: 'hero:recruit'; payload: { heroId: HeroId } }
+  | { type: 'hero:unlock_cards'; payload: { heroId: HeroId } }
+  | { type: 'hero:promote_star'; payload: { heroId: HeroId } }
   | { type: 'hero:tavern_summon'; payload: { useScroll: boolean } }
   | { type: 'hero:upgrade'; payload: { heroId: HeroId } }
   | { type: 'empire:choose_class'; payload: { empireClass: EmpireClass } }
@@ -1523,10 +1686,12 @@ export type ServerWsMessage =
       payload: {
         sessionToken: string;
         playerEmpireId: string;
+        profileSeal: string;
         snapshot: RealmSnapshot;
       };
     }
   | { type: 'realm:sync'; payload: RealmSnapshot }
+  | { type: 'profile:seal'; payload: { seal: string } }
   | {
       type: 'game:event';
       payload: {
@@ -1534,6 +1699,7 @@ export type ServerWsMessage =
         title: string;
         detail: string;
         celebration?: VictoryCelebration;
+        summonResult?: TavernSummonResult;
       };
     }
   | { type: 'error'; payload: { message: string } };

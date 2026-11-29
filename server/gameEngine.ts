@@ -26,11 +26,13 @@ import {
   getDailyDateKey,
   getDragonEmpowerCost,
   getGearCraftCost,
+  getHeroStarPromoteCost,
   getHeroUpgradeCost,
   getTechCost,
   getTradeExchangeRatio,
   HERO_CONFIGS,
   HeroId,
+  HeroRarity,
   MAP_SIZE,
   MapTile,
   March,
@@ -46,6 +48,8 @@ import {
   ShopItemId,
   SOVEREIGN_QUESTS,
   STARTING_DIAMONDS,
+  TAVERN_PITY_LIMIT,
+  TavernSummonResult,
   TECH_CONFIGS,
   TechId,
   THRONE_COORD,
@@ -102,6 +106,7 @@ export interface DispatchListener {
       title: string;
       detail: string;
       celebration?: VictoryCelebration;
+      summonResult?: TavernSummonResult;
     }
   ) => void;
 }
@@ -652,13 +657,15 @@ export class GameEngine {
       research[key] = 0;
     }
 
-    const heroes = {} as Record<HeroId, { id: HeroId; unlocked: boolean; level: number; xp: number; assignedMarchId: null }>;
+    const heroes = {} as Empire['heroes'];
     for (const hId of HERO_KEYS) {
       heroes[hId] = {
         id: hId,
-        unlocked: hId === 'aldric' || (opts.isAI && (hId === 'seraphina' || hId === 'blackPrince')),
+        unlocked: hId === 'aldric' || (opts.isAI && (hId === 'seraphina' || hId === 'blackPrince' || hId === 'lyra')),
         level: 1,
         xp: 0,
+        cards: hId === 'aldric' ? 5 : 0,
+        stars: 1,
         assignedMarchId: null,
       };
     }
@@ -717,6 +724,7 @@ export class GameEngine {
       wallTraps: { caltrops: opts.isAI ? lvl * 8 : 10, fireOil: opts.isAI ? lvl * 4 : 5, ballistae: 0 },
       forgedGear: { weaponLevel: 0, armorLevel: 0, relicLevel: 0 },
       heroes,
+      tavernPity: 0,
       dragon: {
         name: opts.isAI ? 'Ashfang Wyrm' : 'Frostfire Wyrm',
         aspect: opts.x < 500 && opts.y < 500 ? 'ice' : 'fire',
@@ -836,6 +844,25 @@ export class GameEngine {
           emp.heroes[hId as HeroId].unlocked = true;
         }
       }
+    }
+    if (saved.heroCards && typeof saved.heroCards === 'object') {
+      for (const hId of HERO_KEYS) {
+        const rawCards = Number(saved.heroCards[hId] ?? emp.heroes[hId].cards);
+        if (Number.isFinite(rawCards)) {
+          emp.heroes[hId].cards = Math.max(0, Math.min(999, Math.floor(rawCards)));
+        }
+      }
+    }
+    if (saved.heroStars && typeof saved.heroStars === 'object') {
+      for (const hId of HERO_KEYS) {
+        const rawStars = Number(saved.heroStars[hId] ?? emp.heroes[hId].stars);
+        if (Number.isFinite(rawStars)) {
+          emp.heroes[hId].stars = Math.max(1, Math.min(5, Math.floor(rawStars)));
+        }
+      }
+    }
+    if (typeof saved.tavernPity === 'number' && Number.isFinite(saved.tavernPity)) {
+      emp.tavernPity = Math.max(0, Math.min(TAVERN_PITY_LIMIT, Math.floor(saved.tavernPity)));
     }
     if (saved.buildingLayout) {
       for (const key of BUILDING_KEYS) {
@@ -1165,7 +1192,8 @@ export class GameEngine {
             : HERO_CONFIGS[h.id].rarity === 'Epic'
               ? 1.25
               : 1.0;
-        heroPower += Math.round((260 + h.level * 170) * rarityMult);
+        const starMult = 1 + Math.max(0, (h.stars || 1) - 1) * 0.25;
+        heroPower += Math.round((260 + h.level * 170) * rarityMult * starMult);
       }
     }
     const trapPower =
@@ -1873,20 +1901,132 @@ export class GameEngine {
     return null;
   }
 
+  private pickRandomHeroByRarity(rarity?: HeroRarity): HeroId {
+    const pool = rarity
+      ? HERO_KEYS.filter((id) => HERO_CONFIGS[id].rarity === rarity)
+      : HERO_KEYS;
+    const candidates = pool.length > 0 ? pool : HERO_KEYS;
+    return candidates[crypto.randomInt(0, candidates.length)];
+  }
+
+  private awardRandomHeroCards(
+    emp: Empire,
+    totalCards: number,
+    lockedBias = true
+  ): Array<{ heroId: HeroId; name: string; count: number }> {
+    const gains = new Map<HeroId, number>();
+    const locked = HERO_KEYS.filter((id) => !emp.heroes[id].unlocked);
+    for (let i = 0; i < totalCards; i++) {
+      let picked: HeroId;
+      if (lockedBias && locked.length > 0 && crypto.randomInt(0, 100) < 70) {
+        picked = locked[crypto.randomInt(0, locked.length)];
+      } else {
+        const roll = crypto.randomInt(0, 100);
+        const rarity: HeroRarity = roll < 12 ? 'Legendary' : roll < 42 ? 'Epic' : 'Rare';
+        picked = this.pickRandomHeroByRarity(rarity);
+      }
+      emp.heroes[picked].cards = Math.min(999, (emp.heroes[picked].cards || 0) + 1);
+      gains.set(picked, (gains.get(picked) || 0) + 1);
+    }
+    return Array.from(gains.entries()).map(([heroId, count]) => ({
+      heroId,
+      name: HERO_CONFIGS[heroId].name,
+      count,
+    }));
+  }
+
+  public unlockHeroByCards(room: RoomState, emp: Empire, heroId: HeroId): string | null {
+    const hero = emp.heroes[heroId];
+    const cfg = HERO_CONFIGS[heroId];
+    if (!hero || !cfg) return 'Unknown Hero Commander.';
+    if (hero.unlocked) return `${cfg.name} is already unlocked.`;
+    if (hero.cards < cfg.cardCost) {
+      return `Need ${cfg.cardCost} ${cfg.name} Cards to unlock (you have ${hero.cards}). Complete Quests or Summon in The Tavern!`;
+    }
+    hero.cards -= cfg.cardCost;
+    hero.unlocked = true;
+    hero.stars = Math.max(1, hero.stars || 1);
+    this.recalculateEmpireStats(room, emp);
+
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'victory',
+        title: `${cfg.name} Unlocked via Hero Cards!`,
+        detail: `${cfg.rarity} Commander joined your roster using ${cfg.cardCost} Hero Cards.`,
+        celebration: {
+          id: uid('cel'),
+          kind: 'hero',
+          title: `${cfg.name.toUpperCase()} AWAKENED`,
+          subtitle: `${cfg.rarity} Commander · ${cfg.title}`,
+          rewardsText: cfg.passiveBonus,
+        },
+      });
+    }
+    return null;
+  }
+
+  public promoteHeroStar(room: RoomState, emp: Empire, heroId: HeroId): string | null {
+    const hero = emp.heroes[heroId];
+    const cfg = HERO_CONFIGS[heroId];
+    if (!hero || !cfg) return 'Unknown Hero Commander.';
+    if (!hero.unlocked) return `Unlock ${cfg.name} with Hero Cards first.`;
+    const curStars = Math.max(1, hero.stars || 1);
+    if (curStars >= 5) return `${cfg.name} has already reached maximum 5-Star Sovereign Rank.`;
+    const cost = getHeroStarPromoteCost(curStars);
+    if (hero.cards < cost.cards) {
+      return `Need ${cost.cards} ${cfg.name} Cards to promote to ${curStars + 1}★ (have ${hero.cards}).`;
+    }
+    if (emp.medals < cost.medals) {
+      return `Need ${cost.medals} Wisdom Medals to promote ${cfg.name} (have ${emp.medals}).`;
+    }
+    hero.cards -= cost.cards;
+    emp.medals -= cost.medals;
+    hero.stars = curStars + 1;
+    this.recalculateEmpireStats(room, emp);
+
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'victory',
+        title: `${cfg.name} Ascended to ${hero.stars}★!`,
+        detail: `+25% Hero Combat & Power multiplier unlocked.`,
+      });
+    }
+    return null;
+  }
+
   public recruitHero(room: RoomState, emp: Empire, heroId: HeroId): string | null {
     const hero = emp.heroes[heroId];
     const cfg = HERO_CONFIGS[heroId];
     if (!hero || !cfg) return 'Unknown Hero Commander.';
     if (hero.unlocked) return `${cfg.name} is already under your banner.`;
+    if (hero.cards < cfg.cardCost) {
+      return `${cfg.name} requires ${cfg.cardCost} Hero Cards to unlock (you have ${hero.cards}). Collect cards from Daily Quests, Sovereign Quests & Tavern Summons.`;
+    }
     if (emp.buildings.keep.level < cfg.unlockKeepLevel) {
-      return `Requires Castle Keep Level ${cfg.unlockKeepLevel} to unlock ${cfg.name}.`;
+      return `Requires Castle Keep Level ${cfg.unlockKeepLevel} to command ${cfg.name}.`;
     }
     if (!hasEnoughResources(emp.resources, cfg.recruitCost)) {
-      return `Insufficient resources to recruit ${cfg.name}.`;
+      return `Insufficient resources to muster ${cfg.name}.`;
     }
     deductResources(emp.resources, cfg.recruitCost);
+    hero.cards -= cfg.cardCost;
     hero.unlocked = true;
+    hero.stars = Math.max(1, hero.stars || 1);
     this.recalculateEmpireStats(room, emp);
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: 'victory',
+        title: `${cfg.name} Mustered!`,
+        detail: `${cfg.rarity} Commander pledged loyalty using ${cfg.cardCost} Cards.`,
+        celebration: {
+          id: uid('cel'),
+          kind: 'hero',
+          title: `${cfg.name.toUpperCase()} UNLOCKED`,
+          subtitle: `${cfg.rarity} Commander · ${cfg.title}`,
+          rewardsText: cfg.passiveBonus,
+        },
+      });
+    }
     return null;
   }
 
@@ -1900,35 +2040,122 @@ export class GameEngine {
       emp.resources.gold -= goldCost;
     }
 
-    const lockedHeroes = HERO_KEYS.filter((id) => !emp.heroes[id].unlocked);
-    if (lockedHeroes.length > 0) {
-      const picked = lockedHeroes[Math.floor(Math.random() * lockedHeroes.length)];
-      emp.heroes[picked].unlocked = true;
-      const cfg = HERO_CONFIGS[picked];
-      this.recalculateEmpireStats(room, emp);
-      if (!emp.isAI) {
-        this.listener.onEmpireEvent(room.roomId, emp.id, {
-          kind: 'victory',
-          title: 'Hero Recruited at The Tavern!',
-          detail: `${cfg.name} (${cfg.rarity}) pledged loyalty to your Citadel!`,
-          celebration: {
-            id: uid('cel'),
-            kind: 'hero',
-            title: `${cfg.name.toUpperCase()} SUMMONED`,
-            subtitle: `${cfg.rarity} Commander · ${cfg.title}`,
-            rewardsText: cfg.passiveBonus,
-          },
-        });
+    const nextPity = (emp.tavernPity || 0) + 1;
+    const isPity = nextPity >= TAVERN_PITY_LIMIT;
+
+    // Hard-Luck Server-Side Cryptographic Odds (0 .. 9999 = 100.00%)
+    const roll = crypto.randomInt(0, 10000);
+    const luckRollPct = Number((roll / 100).toFixed(2));
+
+    let pickedHeroId: HeroId;
+    let isFullUnlock = false;
+    let cardsAwarded = 0;
+    let bonusMedals = 0;
+
+    const grantUnlockOrFallbackCards = (rarity: HeroRarity, fallbackCards: number, medals: number) => {
+      const lockedPool = HERO_KEYS.filter((id) => !emp.heroes[id].unlocked && HERO_CONFIGS[id].rarity === rarity);
+      if (lockedPool.length > 0) {
+        pickedHeroId = lockedPool[crypto.randomInt(0, lockedPool.length)];
+        emp.heroes[pickedHeroId].unlocked = true;
+        emp.heroes[pickedHeroId].stars = Math.max(1, emp.heroes[pickedHeroId].stars || 1);
+        isFullUnlock = true;
+        cardsAwarded = 0;
+        bonusMedals = medals;
+      } else {
+        pickedHeroId = this.pickRandomHeroByRarity(rarity);
+        emp.heroes[pickedHeroId].cards = Math.min(999, emp.heroes[pickedHeroId].cards + fallbackCards);
+        cardsAwarded = fallbackCards;
+        bonusMedals = medals + 10;
       }
+    };
+
+    if (isPity) {
+      emp.tavernPity = 0;
+      const pityRoll = crypto.randomInt(0, 100);
+      if (pityRoll < 35) {
+        grantUnlockOrFallbackCards('Legendary', 12, 30);
+      } else {
+        grantUnlockOrFallbackCards('Epic', 10, 20);
+      }
+    } else if (roll < 80) {
+      // 0.80% Legendary Direct Hero
+      emp.tavernPity = 0;
+      grantUnlockOrFallbackCards('Legendary', 10, 30);
+    } else if (roll < 230) {
+      // 1.50% Legendary Cards (+5)
+      emp.tavernPity = nextPity;
+      pickedHeroId = this.pickRandomHeroByRarity('Legendary');
+      cardsAwarded = 5;
+      bonusMedals = 12;
+      emp.heroes[pickedHeroId].cards = Math.min(999, emp.heroes[pickedHeroId].cards + cardsAwarded);
+    } else if (roll < 580) {
+      // 3.50% Epic Direct Hero
+      emp.tavernPity = 0;
+      grantUnlockOrFallbackCards('Epic', 8, 20);
+    } else if (roll < 1730) {
+      // 11.50% Epic Cards (+4)
+      emp.tavernPity = nextPity;
+      pickedHeroId = this.pickRandomHeroByRarity('Epic');
+      cardsAwarded = 4;
+      bonusMedals = 8;
+      emp.heroes[pickedHeroId].cards = Math.min(999, emp.heroes[pickedHeroId].cards + cardsAwarded);
+    } else if (roll < 6430) {
+      // 47.00% Rare Cards (+5)
+      emp.tavernPity = nextPity;
+      pickedHeroId = this.pickRandomHeroByRarity('Rare');
+      cardsAwarded = 5;
+      bonusMedals = 6;
+      emp.heroes[pickedHeroId].cards = Math.min(999, emp.heroes[pickedHeroId].cards + cardsAwarded);
     } else {
-      emp.medals += 25;
-      if (!emp.isAI) {
-        this.listener.onEmpireEvent(room.roomId, emp.id, {
-          kind: 'info',
-          title: 'Tavern Wisdom Medals',
-          detail: 'All 9 Heroes are unlocked! Gained +25 Wisdom Medals for Hero promotions.',
-        });
-      }
+      // 35.70% Shard & Wisdom Pack (+2 Cards + 15 Medals)
+      emp.tavernPity = nextPity;
+      const rRoll = crypto.randomInt(0, 100);
+      pickedHeroId = this.pickRandomHeroByRarity(rRoll < 30 ? 'Epic' : 'Rare');
+      cardsAwarded = 2;
+      bonusMedals = 15;
+      emp.heroes[pickedHeroId].cards = Math.min(999, emp.heroes[pickedHeroId].cards + cardsAwarded);
+    }
+
+    emp.medals += bonusMedals;
+    const cfg = HERO_CONFIGS[pickedHeroId!];
+    const heroState = emp.heroes[pickedHeroId!];
+    this.recalculateEmpireStats(room, emp);
+
+    const summonResult: TavernSummonResult = {
+      id: uid('sum'),
+      heroId: cfg.id,
+      heroName: cfg.name,
+      rarity: cfg.rarity,
+      isFullUnlock,
+      cardsAwarded,
+      totalCards: heroState.cards,
+      requiredCards: cfg.cardCost,
+      bonusMedals,
+      isPity,
+      pityCounter: emp.tavernPity,
+      luckRollPct,
+    };
+
+    if (!emp.isAI) {
+      this.listener.onEmpireEvent(room.roomId, emp.id, {
+        kind: isFullUnlock || cfg.rarity === 'Legendary' ? 'victory' : 'info',
+        title: isFullUnlock
+          ? `${isPity ? 'Pity ' : ''}Hero Summoned: ${cfg.name}!`
+          : `Drawn +${cardsAwarded} ${cfg.name} Cards`,
+        detail: isFullUnlock
+          ? `${cfg.rarity} Commander pledged loyalty! (+${bonusMedals} Wisdom Medals)`
+          : `${cfg.name} (${cfg.rarity}): ${heroState.cards}/${cfg.cardCost} Cards · +${bonusMedals} Medals (Pity ${emp.tavernPity}/${TAVERN_PITY_LIMIT})`,
+        summonResult,
+        celebration: isFullUnlock
+          ? {
+              id: uid('cel'),
+              kind: 'hero',
+              title: `${cfg.name.toUpperCase()} SUMMONED`,
+              subtitle: `${cfg.rarity} Commander · ${isPity ? 'Pity Guarantee' : `Lucky ${luckRollPct}% Roll`}`,
+              rewardsText: `${cfg.passiveBonus} · +${bonusMedals} Medals`,
+            }
+          : undefined,
+      });
     }
     return null;
   }
@@ -2051,19 +2278,21 @@ export class GameEngine {
     emp.medals += quest.medals;
     emp.resources.gold += quest.gold;
     emp.diamonds += quest.diamonds;
+    const cardDrops = this.awardRandomHeroCards(emp, quest.heroCards || 5);
+    const cardSummary = cardDrops.map((d) => `+${d.count} ${d.name}`).join(', ');
     this.recalculateEmpireStats(room, emp);
 
     if (!emp.isAI) {
       this.listener.onEmpireEvent(room.roomId, emp.id, {
         kind: 'victory',
         title: `Quest Complete: ${quest.title}`,
-        detail: `Claimed ${quest.rewardText}`,
+        detail: `Claimed ${quest.rewardText} (${cardSummary})`,
         celebration: {
           id: uid('cel'),
           kind: 'quest',
           title: 'SOVEREIGN QUEST COMPLETE',
           subtitle: quest.title,
-          rewardsText: quest.rewardText,
+          rewardsText: `${quest.rewardText} (${cardSummary})`,
         },
       });
     }
@@ -2089,19 +2318,21 @@ export class GameEngine {
     emp.crystals += def.crystals;
     emp.medals += def.medals;
     emp.resources.gold += def.gold;
+    const cardDrops = this.awardRandomHeroCards(emp, def.heroCards || 3);
+    const cardSummary = cardDrops.map((d) => `+${d.count} ${d.name}`).join(', ');
     this.recalculateEmpireStats(room, emp);
 
     if (!emp.isAI) {
       this.listener.onEmpireEvent(room.roomId, emp.id, {
         kind: 'victory',
         title: `Daily Quest Claimed: ${def.title}`,
-        detail: `Claimed ${def.rewardText}`,
+        detail: `Claimed ${def.rewardText} (${cardSummary})`,
         celebration: {
           id: uid('cel'),
           kind: 'quest',
           title: 'DAILY BOUNTY CLAIMED',
           subtitle: def.title,
-          rewardsText: def.rewardText,
+          rewardsText: `${def.rewardText} (${cardSummary})`,
         },
       });
     }
@@ -2451,9 +2682,13 @@ export class GameEngine {
     side.skillCooldownUntil = now + cfg.skillCooldownSeconds * 1000;
     side.skillActiveUntil = now + 5500;
 
-    const relicBoost = 1 + (emp.forgedGear.relicLevel * 0.06);
+    const relicBoost = 1 + emp.forgedGear.relicLevel * 0.06;
     const dragonMult = (1 + (side.dragonLevel > 0 ? side.dragonLevel * 0.12 : 0)) * relicBoost;
-    const rankScale = 1 + (side.heroLevel - 1) * 0.14;
+    const heroStars = Math.max(1, emp.heroes[heroId]?.stars || 1);
+    const rankScale = 1 + (side.heroLevel - 1) * 0.14 + (heroStars - 1) * 0.18;
+
+    let fxAtkDmg = 0;
+    let fxDefDmg = 0;
 
     if (heroId === 'aldric' || heroId === 'lionheart' || heroId === 'rozen') {
       const healPct = heroId === 'rozen' ? 0.18 : 0.15;
@@ -2462,29 +2697,50 @@ export class GameEngine {
       if (heroId === 'rozen') {
         const burn = Math.round(280 * rankScale * dragonMult);
         enemy.hp = Math.max(0, enemy.hp - burn);
+        if (isAttacker) fxAtkDmg = burn;
+        else fxDefDmg = burn;
       }
       battle.logs.push({
         timestamp: now,
         kind: 'skill',
         text: `${cfg.name} invoked ${cfg.skillName} (+${healAmount} Morale & Shielding)!`,
       });
-    } else if (heroId === 'seraphina' || heroId === 'ignis') {
-      const burst = Math.round((460 + side.dragonLevel * 190) * rankScale * dragonMult);
+    } else if (heroId === 'seraphina' || heroId === 'ignis' || heroId === 'lyra') {
+      const baseMult = heroId === 'lyra' ? 520 : 460;
+      const burst = Math.round((baseMult + side.dragonLevel * 190) * rankScale * dragonMult);
       enemy.hp = Math.max(0, enemy.hp - burst);
+      if (heroId === 'lyra') {
+        side.hp = Math.min(side.maxHp, side.hp + Math.round(side.maxHp * 0.08));
+      }
+      if (isAttacker) fxAtkDmg = burst;
+      else fxDefDmg = burst;
       battle.logs.push({
         timestamp: now,
         kind: 'dragon',
         text: `${cfg.name} unleashed ${cfg.skillName} for ${burst} searing damage!`,
       });
     } else {
-      const strike = Math.round(540 * rankScale * relicBoost);
+      const baseStrike = heroId === 'evelyn' ? 590 : 540;
+      const strike = Math.round(baseStrike * rankScale * relicBoost);
       enemy.hp = Math.max(0, enemy.hp - strike);
+      if (isAttacker) fxAtkDmg = strike;
+      else fxDefDmg = strike;
       battle.logs.push({
         timestamp: now,
         kind: 'skill',
         text: `${cfg.name} executed ${cfg.skillName}, shattering enemy ranks for ${strike} damage!`,
       });
     }
+
+    battle.lastRoundFx = {
+      timestamp: now,
+      round: battle.round,
+      atkDmg: fxAtkDmg,
+      defDmg: fxDefDmg,
+      dragonBreathDmg: 0,
+      skillHeroId: heroId,
+      skillSide: isAttacker ? 'attacker' : 'defender',
+    };
 
     if (battle.logs.length > 24) battle.logs.shift();
     return null;
@@ -2876,6 +3132,8 @@ export class GameEngine {
       emp.relicShards += boss.rewardRelicShards;
       emp.medals += 20;
       emp.crystals += 25;
+      const bossCardDrops = this.awardRandomHeroCards(emp, 4);
+      const bossCardSummary = bossCardDrops.map((d) => `+${d.count} ${d.name}`).join(', ');
 
       room.chat.push({
         id: uid('msg'),
@@ -2885,7 +3143,7 @@ export class GameEngine {
         senderId: 'system',
         senderName: 'Imperial Herald',
         senderTag: 'BOSS SLAIN',
-        text: `${emp.name} slew ${boss.name} and claimed +${boss.rewardDiamonds} Diamonds & +${boss.rewardRelicShards} Relic Shards!`,
+        text: `${emp.name} slew ${boss.name} and claimed +${boss.rewardDiamonds} Diamonds, +${boss.rewardRelicShards} Relic Shards & +4 Hero Cards!`,
       });
       if (room.chat.length > 80) room.chat.shift();
 
@@ -2893,13 +3151,13 @@ export class GameEngine {
         this.listener.onEmpireEvent(room.roomId, emp.id, {
           kind: 'victory',
           title: `Slain: ${boss.name}!`,
-          detail: `Looted +${boss.rewardDiamonds} Diamonds, +${boss.rewardRelicShards} Relic Shards, and +25 Crystals!`,
+          detail: `Looted +${boss.rewardDiamonds} Diamonds, +${boss.rewardRelicShards} Relic Shards & +4 Hero Cards (${bossCardSummary})!`,
           celebration: {
             id: uid('cel'),
             kind: 'boss',
             title: 'WORLD BOSS SLAIN',
             subtitle: `${boss.name} fell before your legion`,
-            rewardsText: `+${boss.rewardDiamonds} Diamonds · +${boss.rewardRelicShards} Relic Shards · +25 Crystals`,
+            rewardsText: `+${boss.rewardDiamonds} Diamonds · +4 Hero Cards (${bossCardSummary})`,
             mapX: boss.x,
             mapY: boss.y,
           },
@@ -2927,11 +3185,12 @@ export class GameEngine {
       room.worldBosses.set(replacement.id, replacement);
     } else {
       emp.relicShards += 1;
+      const bossChipCard = this.awardRandomHeroCards(emp, 1);
       if (!emp.isAI) {
         this.listener.onEmpireEvent(room.roomId, emp.id, {
           kind: 'battle',
           title: `Struck ${boss.name}`,
-          detail: `Dealt ${dmg.toLocaleString()} dmg (${boss.hp.toLocaleString()} HP left). Found +1 Relic Shard!`,
+          detail: `Dealt ${dmg.toLocaleString()} dmg (${boss.hp.toLocaleString()} HP left). Found +1 Relic Shard & +1 ${bossChipCard[0]?.name ?? 'Hero'} Card!`,
         });
       }
     }
@@ -3251,7 +3510,8 @@ export class GameEngine {
       raw += count * unitAtk * 0.22;
     }
 
-    const heroBonus = 1 + side.heroLevel * 0.06;
+    const heroStars = side.heroId && emp?.heroes[side.heroId] ? emp.heroes[side.heroId].stars || 1 : 1;
+    const heroBonus = 1 + side.heroLevel * 0.06 + (heroStars - 1) * 0.12;
     const dragonBonus = 1 + side.dragonLevel * 0.08;
     const gearBonus = emp ? 1 + emp.forgedGear.weaponLevel * 0.04 : 1.0;
     const classBonus = emp?.empireClass === 'raider' ? 1.2 : 1.0;
@@ -3284,9 +3544,10 @@ export class GameEngine {
       battle.defender.hp = Math.max(0, battle.defender.hp - atkDmg);
       battle.attacker.hp = Math.max(0, battle.attacker.hp - defDmg);
 
+      let dragonBreathDmg = 0;
       if (battle.round % 4 === 0 && battle.attacker.dragonLevel > 0) {
-        const breath = 150 + battle.attacker.dragonLevel * 65;
-        battle.defender.hp = Math.max(0, battle.defender.hp - breath);
+        dragonBreathDmg = 150 + battle.attacker.dragonLevel * 65;
+        battle.defender.hp = Math.max(0, battle.defender.hp - dragonBreathDmg);
         const wyrmTitle =
           battle.attacker.dragonAspect === 'ice' ? 'Glacial Frost Wyrm' : 'Obsidian Fire Wyrm';
         battle.logs.push({
@@ -3294,9 +3555,27 @@ export class GameEngine {
           kind: 'dragon',
           text: `${wyrmTitle} unleashed ${
             battle.attacker.dragonAspect === 'ice' ? 'Frost Breath' : 'Wyrmfire'
-          } for ${breath} damage!`,
+          } for ${dragonBreathDmg} damage!`,
         });
       }
+
+      const prevSkillRecent =
+        battle.lastRoundFx?.skillHeroId && now - battle.lastRoundFx.timestamp < 850
+          ? {
+              skillHeroId: battle.lastRoundFx.skillHeroId,
+              skillSide: battle.lastRoundFx.skillSide,
+            }
+          : { skillHeroId: null, skillSide: null };
+
+      battle.lastRoundFx = {
+        timestamp: now,
+        round: battle.round,
+        atkDmg,
+        defDmg,
+        dragonBreathDmg,
+        skillHeroId: prevSkillRecent.skillHeroId,
+        skillSide: prevSkillRecent.skillSide,
+      };
 
       const atkRatio = battle.attacker.hp / Math.max(1, battle.attacker.maxHp);
       const defRatio = battle.defender.hp / Math.max(1, battle.defender.maxHp);
@@ -3357,6 +3636,7 @@ export class GameEngine {
 
     const loot = emptyResources();
     let territoryCaptured = false;
+    let cardLootCount = 0;
 
     if (attackerWon && atkEmp) {
       atkEmp.kills += totalTroops(defLosses);
@@ -3366,6 +3646,8 @@ export class GameEngine {
       for (const k of TROOP_KEYS) atkEmp.troops[k] += battle.attacker.currentTroops[k];
 
       if (defEmp) {
+        cardLootCount = 1;
+        this.awardRandomHeroCards(atkEmp, 1);
         const raidPct = atkEmp.empireClass === 'raider' ? 0.3 : 0.22;
         for (const r of RESOURCE_KEYS) {
           const stolen = Math.round(defEmp.resources[r] * raidPct);
@@ -3392,6 +3674,8 @@ export class GameEngine {
         tile.garrison = { infantry: 40, cavalry: 25, archers: 35, siege: 0 };
         territoryCaptured = true;
         atkEmp.scrolls += 1;
+        cardLootCount = 2;
+        this.awardRandomHeroCards(atkEmp, 2);
         if (tile.type === 'IMPERIAL_THRONE') {
           atkEmp.diamonds += 50;
         }
@@ -3452,6 +3736,7 @@ export class GameEngine {
 
     if (atkEmp && !atkEmp.isAI) {
       const totalLoot = Math.round(loot.food + loot.timber + loot.iron + loot.gold);
+      const cardTag = cardLootCount > 0 ? ` · +${cardLootCount} Hero Card${cardLootCount > 1 ? 's' : ''}` : '';
       this.listener.onEmpireEvent(room.roomId, atkEmp.id, {
         kind: attackerWon ? 'victory' : 'warning',
         title: attackerWon ? 'Battle Victory' : 'Legion Defeated',
@@ -3463,8 +3748,8 @@ export class GameEngine {
               title: territoryCaptured ? 'TERRITORY CONQUERED' : 'GLORIOUS VICTORY',
               subtitle: report.summary,
               rewardsText: territoryCaptured
-                ? '+1 Scroll · +8 Crystals · Territory Banner Raised'
-                : `+${totalLoot.toLocaleString()} Loot · +8 Crystals · +5 Medals`,
+                ? `+1 Scroll · +8 Crystals${cardTag} · Banner Raised`
+                : `+${totalLoot.toLocaleString()} Loot · +8 Crystals · +5 Medals${cardTag}`,
               mapX: battle.x,
               mapY: battle.y,
             }
@@ -4022,12 +4307,26 @@ export class GameEngine {
       }
       for (const emp of empiresArr) {
         if (!emp || !emp.id) continue;
-        // Clear stale march assignments on restart so heroes & dragons are never locked
-        if (emp.heroes) {
-          for (const h of Object.values(emp.heroes)) {
-            if (h) h.assignedMarchId = null;
+        // Ensure all new heroes/card fields exist on restored empires and clear stale march assignments
+        if (!emp.heroes) emp.heroes = {} as Empire['heroes'];
+        for (const hId of HERO_KEYS) {
+          if (!emp.heroes[hId]) {
+            emp.heroes[hId] = {
+              id: hId,
+              unlocked: hId === 'aldric',
+              level: 1,
+              xp: 0,
+              cards: hId === 'aldric' ? 5 : 0,
+              stars: 1,
+              assignedMarchId: null,
+            };
+          } else {
+            emp.heroes[hId].assignedMarchId = null;
+            if (typeof emp.heroes[hId].cards !== 'number') emp.heroes[hId].cards = 0;
+            if (typeof emp.heroes[hId].stars !== 'number') emp.heroes[hId].stars = 1;
           }
         }
+        if (typeof emp.tavernPity !== 'number') emp.tavernPity = 0;
         if (emp.dragon) emp.dragon.assignedMarchId = null;
         if (!emp.buildingLayout) {
           emp.buildingLayout = { ...DEFAULT_BUILDING_LAYOUT };

@@ -24,6 +24,7 @@ import {
   getDragonEmpowerCost,
   getTechCost,
   getTradeExchangeRatio,
+  HERO_CONFIGS,
   TECH_CONFIGS,
   TechId,
   totalTroops,
@@ -248,7 +249,7 @@ export function BuildingDrawer({
               <span className="font-mono-num text-[#38BDF8]">{empire.scrolls} Scrolls</span>
             </div>
             <p className="text-xs text-[#989EA9]">
-              Summon locked Rare, Epic, and Legendary Ice &amp; Fire Commanders ({unlockedCount}/9 unlocked).
+              Summon Hero Cards &amp; rare commanders with Hard-Luck Odds ({unlockedCount}/{Object.keys(HERO_CONFIGS).length} unlocked).
             </p>
             <div className="grid grid-cols-1 gap-2">
               <button

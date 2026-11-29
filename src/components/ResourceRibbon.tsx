@@ -1,4 +1,4 @@
-import { AlertTriangle, CloudCheck, Cpu, Gem, Loader2, Shield, Volume2, VolumeX } from 'lucide-react';
+import { AlertTriangle, CloudCheck, Cpu, Gem, Loader2, Lock, Shield, Volume2, VolumeX } from 'lucide-react';
 import { Empire, totalTroops } from '../shared/gameTypes';
 
 interface ResourceRibbonProps {
@@ -7,6 +7,7 @@ interface ResourceRibbonProps {
   activeMarchCount: number;
   maxMarches: number;
   muted: boolean;
+  e2eeActive?: boolean;
   syncedEmail?: string | null;
   cloudSyncStatus?: 'synced' | 'saving' | 'error';
   cloudSyncError?: string | null;
@@ -21,6 +22,7 @@ export function ResourceRibbon({
   activeMarchCount,
   maxMarches,
   muted,
+  e2eeActive = false,
   syncedEmail,
   cloudSyncStatus = 'synced',
   cloudSyncError = null,
@@ -117,6 +119,18 @@ export function ResourceRibbon({
               Auto-Pilot
             </span>
             <span className="text-white/20" aria-hidden="true">·</span>
+          </>
+        )}
+        {e2eeActive && (
+          <>
+            <span
+              className="hidden sm:inline-flex items-center gap-1 text-[#10B981] font-semibold"
+              title="End-to-End Encrypted WebSocket Tunnel (ECDH P-256 + AES-256-GCM)"
+            >
+              <Lock className="w-3 h-3" />
+              E2EE
+            </span>
+            <span className="hidden sm:inline text-white/20" aria-hidden="true">·</span>
           </>
         )}
         {syncedEmail && (

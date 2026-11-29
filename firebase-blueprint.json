@@ -50,8 +50,12 @@
         "buildingLayout": { "type": "object" },
         "researchLevels": { "type": "object" },
         "unlockedHeroes": { "type": "array" },
+        "heroCards": { "type": "object" },
+        "heroStars": { "type": "object" },
+        "tavernPity": { "type": "integer" },
         "claimedQuests": { "type": "array" },
         "dailyQuests": { "type": "object" },
+        "profileSeal": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -87,8 +91,12 @@
         "buildingLayout",
         "researchLevels",
         "unlockedHeroes",
+        "heroCards",
+        "heroStars",
+        "tavernPity",
         "claimedQuests",
         "dailyQuests",
+        "profileSeal",
         "createdAt",
         "updatedAt"
       ]

@@ -35,6 +35,7 @@ import {
   createDefaultDailyQuests,
   DEFAULT_BUILDING_LAYOUT,
   getDailyDateKey,
+  HERO_CONFIGS,
   STARTING_DIAMONDS,
   type AiAccessRequestRecord,
   type BuildingId,
@@ -345,15 +346,29 @@ function hydrateProfileDoc(uid: string, d: Record<string, unknown>): SavedProfil
     buildingLayout: sanitizeBuildingLayout(d.buildingLayout),
     researchLevels: (d.researchLevels as Record<string, number>) || {},
     unlockedHeroes: Array.isArray(d.unlockedHeroes) ? (d.unlockedHeroes as string[]) : ['aldric'],
+    heroCards: sanitizeHeroIntMap(d.heroCards, 0, 999),
+    heroStars: sanitizeHeroIntMap(d.heroStars, 1, 5),
+    tavernPity: safeInt(d.tavernPity, 0, 0, 20),
     claimedQuests: Array.isArray(d.claimedQuests) ? (d.claimedQuests as string[]) : [],
     dailyQuests: sanitizeDailyQuests(d.dailyQuests),
+    profileSeal: typeof d.profileSeal === 'string' ? d.profileSeal.slice(0, 128) : '',
   };
+}
+
+function sanitizeHeroIntMap(raw: unknown, fallback: number, maxVal: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  for (const hId of Object.keys(HERO_CONFIGS) as HeroId[]) {
+    out[hId] = safeInt(src[hId], fallback, fallback === 1 ? 1 : 0, maxVal);
+  }
+  return out;
 }
 
 export function empireToSavedProfile(
   uid: string,
   roomId: string,
-  empire: Empire
+  empire: Empire,
+  profileSeal = ''
 ): SavedProfilePayload {
   const buildingLevels: Record<string, number> = {};
   for (const [k, b] of Object.entries(empire.buildings || {}).slice(0, 20)) {
@@ -364,9 +379,16 @@ export function empireToSavedProfile(
   for (const [k, lvl] of Object.entries(empire.research || {}).slice(0, 12)) {
     researchLevels[k] = safeInt(lvl, 0, 0, 10);
   }
-  const unlockedHeroes = (Object.keys(empire.heroes || {}) as HeroId[])
-    .filter((id) => empire.heroes[id]?.unlocked)
-    .slice(0, 9);
+  const allHeroKeys = Object.keys(HERO_CONFIGS) as HeroId[];
+  const unlockedHeroes = allHeroKeys
+    .filter((id) => empire.heroes?.[id]?.unlocked)
+    .slice(0, 15);
+  const heroCards: Record<string, number> = {};
+  const heroStars: Record<string, number> = {};
+  for (const hId of allHeroKeys) {
+    heroCards[hId] = safeInt(empire.heroes?.[hId]?.cards, 0, 0, 999);
+    heroStars[hId] = safeInt(empire.heroes?.[hId]?.stars, 1, 1, 5);
+  }
 
   const cleanDisplayName =
     String(empire.name || '').trim().slice(0, 30) || 'Sovereign Lord';
@@ -446,10 +468,14 @@ export function empireToSavedProfile(
     buildingLayout,
     researchLevels,
     unlockedHeroes,
+    heroCards,
+    heroStars,
+    tavernPity: safeInt(empire.tavernPity, 0, 0, 20),
     claimedQuests: Array.isArray(empire.claimedQuests)
       ? empire.claimedQuests.filter((q): q is string => typeof q === 'string').slice(0, 20)
       : [],
     dailyQuests: sanitizeDailyQuests(empire.dailyQuests),
+    profileSeal: typeof profileSeal === 'string' ? profileSeal.slice(0, 128) : '',
   };
 }
 
@@ -472,7 +498,8 @@ const saveQueueByUid = new Map<string, Promise<void>>();
 export async function saveEmpireProfileToFirestore(
   uid: string,
   roomId: string,
-  empire: Empire
+  empire: Empire,
+  profileSeal = ''
 ): Promise<void> {
   if (!uid || !auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
     return;
@@ -486,7 +513,7 @@ export async function saveEmpireProfileToFirestore(
     .then(async () => {
       const path = `playerProfiles/${uid}`;
       const ref = doc(db, 'playerProfiles', uid);
-      const payload = empireToSavedProfile(uid, roomId, empire);
+      const payload = empireToSavedProfile(uid, roomId, empire, profileSeal);
 
       try {
         const existing = await getDoc(ref);

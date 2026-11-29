@@ -42,6 +42,8 @@ import { soundFx } from './utils/soundFx';
 export default function App() {
   const {
     connected,
+    e2eeActive,
+    profileSeal,
     joined,
     playerEmpireId,
     snapshot,
@@ -49,6 +51,8 @@ export default function App() {
     dismissToast,
     activeCelebration,
     dismissCelebration,
+    lastSummonResult,
+    dismissSummonResult,
     joinRealm,
     leaveRealmToLobby,
     actions,
@@ -111,6 +115,7 @@ export default function App() {
     uid: string;
     roomId: string;
     empire: NonNullable<typeof playerEmpire>;
+    profileSeal: string | null;
   } | null>(null);
 
   // Save BOTH regular players AND Admin Citadel to Firestore so restarts never wipe any progress
@@ -119,6 +124,7 @@ export default function App() {
       uid: authUser.uid,
       roomId: snapshot.roomId,
       empire: playerEmpire,
+      profileSeal,
     };
   } else {
     latestSyncStateRef.current = null;
@@ -131,7 +137,7 @@ export default function App() {
       setCloudSyncStatus('saving');
     }
     try {
-      await saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire);
+      await saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire, cur.profileSeal ?? undefined);
       void syncRealtimePresenceAndSnapshot(cur.uid, cur.roomId, cur.empire);
       if (mountedRef.current) {
         setCloudSyncStatus('synced');
@@ -168,7 +174,12 @@ export default function App() {
     return () => {
       const cur = latestSyncStateRef.current;
       if (cur) {
-        void saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire).catch(() => {});
+        void saveEmpireProfileToFirestore(
+          cur.uid,
+          cur.roomId,
+          cur.empire,
+          cur.profileSeal ?? undefined
+        ).catch(() => {});
       }
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
@@ -195,6 +206,11 @@ export default function App() {
         playerEmpire.dailyQuests?.tradeActions ?? 0,
         playerEmpire.dailyQuests?.bossOrPvpBattles ?? 0,
         playerEmpire.dailyQuests?.claimedIds.length ?? 0,
+        playerEmpire.tavernPity ?? 0,
+        profileSeal ?? '',
+        Object.values(playerEmpire.heroes)
+          .map((h) => `${h.unlocked ? 1 : 0}.${h.cards ?? 0}.${h.stars ?? 1}`)
+          .join(','),
         JSON.stringify(playerEmpire.buildingLayout),
       ].join(':')
     : '';
@@ -298,6 +314,7 @@ export default function App() {
         activeMarchCount={activeMarchCount}
         maxMarches={maxMarches}
         muted={muted}
+        e2eeActive={e2eeActive}
         syncedEmail={authUser?.email ?? null}
         cloudSyncStatus={cloudSyncStatus}
         cloudSyncError={cloudSyncError}
@@ -355,8 +372,12 @@ export default function App() {
           <LegionsView
             empire={playerEmpire}
             onRecruitHero={actions.recruitHero}
+            onUnlockHeroByCards={actions.unlockHeroByCards}
+            onPromoteHeroStar={actions.promoteHeroStar}
             onUpgradeHero={actions.upgradeHero}
             onTavernSummon={actions.tavernSummon}
+            summonResult={lastSummonResult}
+            onDismissSummonResult={dismissSummonResult}
             onEmpowerDragon={actions.empowerDragon}
             onSwitchDragonAspect={actions.switchDragonAspect}
             onActivateDragonShout={actions.activateDragonShout}

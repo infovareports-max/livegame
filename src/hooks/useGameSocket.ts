@@ -4,6 +4,14 @@ import {
   getFreshIdToken,
   loadSavedPlayerProfile,
 } from '../lib/firebase';
+import {
+  decryptEnvelope,
+  deriveAesGcmKey,
+  encryptEnvelope,
+  generateEcdhKeyPair,
+  isE2eeEnvelope,
+  type E2eeHandshakeMessage,
+} from '../shared/cryptoProtocol';
 import type {
   BuildingId,
   ClientWsMessage,
@@ -17,6 +25,7 @@ import type {
   SavedProfilePayload,
   ServerWsMessage,
   ShopItemId,
+  TavernSummonResult,
   TechId,
   TroopBag,
   TroopType,
@@ -39,9 +48,29 @@ export interface JoinRealmOptions {
   claimAdminCitadel?: boolean;
 }
 
+interface E2eeSessionState {
+  privateKey: CryptoKey | null;
+  aesKey: CryptoKey | null;
+  sessionId: string;
+  outboundSeq: number;
+  inboundSeq: number;
+  sendChain: Promise<void>;
+}
+
 export function useGameSocket() {
   const wsRef = useRef<WebSocket | null>(null);
   const sessionTokenRef = useRef<string | null>(null);
+  const profileSealRef = useRef<string>('');
+  const pendingQueueRef = useRef<ClientWsMessage[]>([]);
+  const e2eeRef = useRef<E2eeSessionState>({
+    privateKey: null,
+    aesKey: null,
+    sessionId: '',
+    outboundSeq: 0,
+    inboundSeq: 0,
+    sendChain: Promise.resolve(),
+  });
+
   const joinParamsRef = useRef<{
     roomId: string;
     playerName: string;
@@ -53,23 +82,35 @@ export function useGameSocket() {
   const latestSavedProfileRef = useRef<SavedProfilePayload | null>(null);
 
   const [connected, setConnected] = useState(false);
+  const [e2eeActive, setE2eeActive] = useState(false);
   const [joined, setJoined] = useState(false);
   const [playerEmpireId, setPlayerEmpireId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<RealmSnapshot | null>(null);
   const [toasts, setToasts] = useState<GameToast[]>([]);
   const [activeCelebration, setActiveCelebration] = useState<VictoryCelebration | null>(null);
+  const [lastSummonResult, setLastSummonResult] = useState<TavernSummonResult | null>(null);
+  const [profileSeal, setProfileSeal] = useState<string>('');
 
   useEffect(() => {
     const uid = joinParamsRef.current?.firebaseUid;
     if (!uid || !snapshot || !playerEmpireId) return;
     const emp = snapshot.empires.find((e) => e.id === playerEmpireId);
     if (emp) {
-      latestSavedProfileRef.current = empireToSavedProfile(uid, snapshot.roomId, emp);
+      latestSavedProfileRef.current = empireToSavedProfile(
+        uid,
+        snapshot.roomId,
+        emp,
+        profileSealRef.current
+      );
     }
-  }, [snapshot, playerEmpireId]);
+  }, [snapshot, playerEmpireId, profileSeal]);
 
   const dismissCelebration = useCallback(() => {
     setActiveCelebration(null);
+  }, []);
+
+  const dismissSummonResult = useCallback(() => {
+    setLastSummonResult(null);
   }, []);
 
   const pushToast = useCallback((toast: Omit<GameToast, 'id'>) => {
@@ -84,6 +125,26 @@ export function useGameSocket() {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
+  const transmitMessage = useCallback((ws: WebSocket, msg: ClientWsMessage | E2eeHandshakeMessage) => {
+    const st = e2eeRef.current;
+    st.sendChain = st.sendChain
+      .then(async () => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (st.aesKey && st.sessionId && msg.type !== 'e2ee:hello') {
+          st.outboundSeq += 1;
+          const env = await encryptEnvelope(st.aesKey, st.outboundSeq, 'c2s', msg);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify(env));
+          }
+        } else {
+          ws.send(JSON.stringify(msg));
+        }
+      })
+      .catch(() => {
+        // Ignore transient write failures on closing socket
+      });
+  }, []);
+
   const sendRaw = useCallback(
     (msg: ClientWsMessage) => {
       const ws = wsRef.current;
@@ -95,7 +156,77 @@ export function useGameSocket() {
         });
         return;
       }
-      ws.send(JSON.stringify(msg));
+      if (typeof globalThis.crypto?.subtle !== 'undefined' && !e2eeRef.current.aesKey) {
+        pendingQueueRef.current.push(msg);
+        return;
+      }
+      transmitMessage(ws, msg);
+    },
+    [pushToast, transmitMessage]
+  );
+
+  const dispatchAutoReconnectJoin = useCallback(
+    async (ws: WebSocket) => {
+      if (!joinParamsRef.current) return;
+      const params = joinParamsRef.current;
+      const freshToken = await getFreshIdToken().catch(() => null);
+      if (!freshToken || ws.readyState !== WebSocket.OPEN) return;
+
+      let savedForReconnect = latestSavedProfileRef.current ?? undefined;
+      if (!savedForReconnect && params.firebaseUid) {
+        const fromCloud = await loadSavedPlayerProfile(params.firebaseUid).catch(() => null);
+        if (fromCloud) savedForReconnect = fromCloud;
+      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+
+      transmitMessage(ws, {
+        type: 'room:join',
+        payload: {
+          ...params,
+          idToken: freshToken,
+          sessionToken: sessionTokenRef.current ?? undefined,
+          savedProfile: savedForReconnect,
+        },
+      });
+    },
+    [transmitMessage]
+  );
+
+  const handleServerPayload = useCallback(
+    (msg: ServerWsMessage) => {
+      if (msg.type === 'room:joined') {
+        sessionTokenRef.current = msg.payload.sessionToken;
+        if (typeof msg.payload.profileSeal === 'string') {
+          profileSealRef.current = msg.payload.profileSeal;
+          setProfileSeal(msg.payload.profileSeal);
+        }
+        setPlayerEmpireId(msg.payload.playerEmpireId);
+        setSnapshot(msg.payload.snapshot);
+        setJoined(true);
+        soundFx.playWarHorn();
+      } else if (msg.type === 'profile:seal') {
+        profileSealRef.current = msg.payload.seal;
+        setProfileSeal(msg.payload.seal);
+      } else if (msg.type === 'realm:sync') {
+        setSnapshot(msg.payload);
+      } else if (msg.type === 'game:event') {
+        pushToast({
+          kind: msg.payload.kind,
+          title: msg.payload.title,
+          detail: msg.payload.detail,
+        });
+        if (msg.payload.summonResult) {
+          setLastSummonResult(msg.payload.summonResult);
+        }
+        if (msg.payload.celebration) {
+          setActiveCelebration(msg.payload.celebration);
+        }
+        if (msg.payload.kind === 'victory') soundFx.playVictory();
+        else if (msg.payload.kind === 'battle') soundFx.playWarHorn();
+        else if (msg.payload.kind === 'info') soundFx.playBuildHammer();
+      } else if (msg.type === 'error') {
+        pushToast({ kind: 'error', title: 'Command Rejected', detail: msg.payload.message });
+      }
     },
     [pushToast]
   );
@@ -113,74 +244,89 @@ export function useGameSocket() {
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
+    e2eeRef.current = {
+      privateKey: null,
+      aesKey: null,
+      sessionId: '',
+      outboundSeq: 0,
+      inboundSeq: 0,
+      sendChain: Promise.resolve(),
+    };
+    setE2eeActive(false);
+
     ws.onopen = async () => {
       setConnected(true);
-      if (joinParamsRef.current) {
-        const params = joinParamsRef.current;
-        const freshToken = await getFreshIdToken().catch(() => null);
-        if (!freshToken || ws.readyState !== WebSocket.OPEN) return;
-
-        // Ensure reconnect after Render restart restores saved progress instead of wiping to Lv.1
-        let savedForReconnect = latestSavedProfileRef.current ?? undefined;
-        if (!savedForReconnect && params.firebaseUid) {
-          const fromCloud = await loadSavedPlayerProfile(params.firebaseUid).catch(() => null);
-          if (fromCloud) savedForReconnect = fromCloud;
+      if (typeof globalThis.crypto?.subtle !== 'undefined') {
+        try {
+          const pair = await generateEcdhKeyPair();
+          if (ws.readyState !== WebSocket.OPEN || wsRef.current !== ws) return;
+          e2eeRef.current.privateKey = pair.privateKey;
+          ws.send(
+            JSON.stringify({
+              type: 'e2ee:hello',
+              payload: { pubKeyB64: pair.publicKeyB64 },
+            } satisfies E2eeHandshakeMessage)
+          );
+          return;
+        } catch {
+          // Fallback to direct join only if Web Crypto is blocked by environment
         }
-        if (ws.readyState !== WebSocket.OPEN) return;
-
-        ws.send(
-          JSON.stringify({
-            type: 'room:join',
-            payload: {
-              ...params,
-              idToken: freshToken,
-              sessionToken: sessionTokenRef.current ?? undefined,
-              savedProfile: savedForReconnect,
-            },
-          } satisfies ClientWsMessage)
-        );
       }
+      await dispatchAutoReconnectJoin(ws);
     };
 
-    ws.onmessage = (event) => {
+    ws.onmessage = async (event) => {
       try {
-        const msg = JSON.parse(event.data as string) as ServerWsMessage;
-        if (msg.type === 'room:joined') {
-          sessionTokenRef.current = msg.payload.sessionToken;
-          setPlayerEmpireId(msg.payload.playerEmpireId);
-          setSnapshot(msg.payload.snapshot);
-          setJoined(true);
-          soundFx.playWarHorn();
-        } else if (msg.type === 'realm:sync') {
-          setSnapshot(msg.payload);
-        } else if (msg.type === 'game:event') {
-          pushToast({
-            kind: msg.payload.kind,
-            title: msg.payload.title,
-            detail: msg.payload.detail,
-          });
-          if (msg.payload.celebration) {
-            setActiveCelebration(msg.payload.celebration);
+        const raw = JSON.parse(event.data as string) as unknown;
+
+        if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'e2ee:ack') {
+          const ack = raw as { payload?: { pubKeyB64?: string } };
+          const st = e2eeRef.current;
+          const serverPub = ack.payload?.pubKeyB64;
+          if (!st.privateKey || !serverPub) return;
+
+          st.aesKey = await deriveAesGcmKey(st.privateKey, serverPub);
+          st.sessionId = 'e2ee';
+          st.outboundSeq = 0;
+          st.inboundSeq = 0;
+          setE2eeActive(true);
+
+          transmitMessage(ws, { type: 'e2ee:ready' });
+
+          const queued = pendingQueueRef.current.splice(0);
+          for (const qMsg of queued) {
+            transmitMessage(ws, qMsg);
           }
-          if (msg.payload.kind === 'victory') soundFx.playVictory();
-          else if (msg.payload.kind === 'battle') soundFx.playWarHorn();
-          else if (msg.payload.kind === 'info') soundFx.playBuildHammer();
-        } else if (msg.type === 'error') {
-          pushToast({ kind: 'error', title: 'Command Rejected', detail: msg.payload.message });
+          await dispatchAutoReconnectJoin(ws);
+          return;
+        }
+
+        if (isE2eeEnvelope(raw)) {
+          const st = e2eeRef.current;
+          if (!st.aesKey || raw.seq <= st.inboundSeq) return;
+          const decrypted = await decryptEnvelope<ServerWsMessage>(st.aesKey, raw, 's2c');
+          st.inboundSeq = decrypted.seq;
+          handleServerPayload(decrypted.data);
+          return;
+        }
+
+        if (raw && typeof raw === 'object' && typeof (raw as { type?: unknown }).type === 'string') {
+          handleServerPayload(raw as ServerWsMessage);
         }
       } catch {
-        // Ignore malformed frame
+        // Ignore malformed or tampered frame
       }
     };
 
     ws.onclose = () => {
       setConnected(false);
+      setE2eeActive(false);
       wsRef.current = null;
       setTimeout(() => {
         connectWs();
       }, 1500);
     };
-  }, [pushToast]);
+  }, [dispatchAutoReconnectJoin, handleServerPayload, transmitMessage]);
 
   useEffect(() => {
     connectWs();
@@ -198,6 +344,10 @@ export function useGameSocket() {
     ) => {
       if (opts.savedProfile) {
         latestSavedProfileRef.current = opts.savedProfile;
+        if (typeof opts.savedProfile.profileSeal === 'string') {
+          profileSealRef.current = opts.savedProfile.profileSeal;
+          setProfileSeal(opts.savedProfile.profileSeal);
+        }
       }
       joinParamsRef.current = {
         roomId,
@@ -225,11 +375,15 @@ export function useGameSocket() {
 
   const leaveRealmToLobby = useCallback(() => {
     sessionTokenRef.current = null;
+    profileSealRef.current = '';
+    setProfileSeal('');
     joinParamsRef.current = null;
     latestSavedProfileRef.current = null;
+    pendingQueueRef.current = [];
     setJoined(false);
     setPlayerEmpireId(null);
     setActiveCelebration(null);
+    setLastSummonResult(null);
   }, []);
 
   const actions = {
@@ -260,6 +414,14 @@ export function useGameSocket() {
     recruitHero: (heroId: HeroId) => {
       soundFx.playVictory();
       sendRaw({ type: 'hero:recruit', payload: { heroId } });
+    },
+    unlockHeroByCards: (heroId: HeroId) => {
+      soundFx.playVictory();
+      sendRaw({ type: 'hero:unlock_cards', payload: { heroId } });
+    },
+    promoteHeroStar: (heroId: HeroId) => {
+      soundFx.playVictory();
+      sendRaw({ type: 'hero:promote_star', payload: { heroId } });
     },
     tavernSummon: (useScroll: boolean) => {
       soundFx.playVictory();
@@ -404,12 +566,16 @@ export function useGameSocket() {
 
   return {
     connected,
+    e2eeActive,
+    profileSeal,
     joined,
     playerEmpireId,
     snapshot,
     toasts,
     activeCelebration,
+    lastSummonResult,
     dismissCelebration,
+    dismissSummonResult,
     dismissToast,
     joinRealm,
     leaveRealmToLobby,

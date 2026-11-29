@@ -8,6 +8,7 @@ import {
   HeroId,
   totalTroops,
 } from '../shared/gameTypes';
+import { BattleArenaCanvas } from './battle3d/BattleArenaCanvas';
 import { ResilientImage } from './ResilientImage';
 
 interface LiveBattleDrawerProps {
@@ -88,10 +89,10 @@ export function LiveBattleDrawer({
     : ARTWORK_PATHS.mapCastle;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl bg-[#151A24] border border-[#D4AF37]/35 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4">
+      <div className="w-full max-w-4xl bg-[#151A24] border border-[#D4AF37]/35 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between bg-[#10131B]">
+        <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between bg-[#10131B]">
           <div>
             <span className="text-xs font-mono-num text-[#DC2626] font-semibold">
               {activeBattle.resolved
@@ -128,8 +129,11 @@ export function LiveBattleDrawer({
           </div>
         </div>
 
+        {/* Interactive 3D Battle Arena */}
+        <BattleArenaCanvas battle={activeBattle} />
+
         {/* Opposing Legions Status with Hero Portraits */}
-        <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 border-b border-white/10">
+        <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4 border-b border-white/10">
           {/* Attacker */}
           <div className="p-4 rounded-xl bg-[#0B0D12] border border-white/10 space-y-3">
             <div className="flex items-center gap-3">

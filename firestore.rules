@@ -133,7 +133,8 @@ service cloud.firestore {
           'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
           'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
           'wallTraps', 'inventory', 'forgedGear',
-          'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes', 'claimedQuests', 'dailyQuests',
+          'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes',
+          'heroCards', 'heroStars', 'tavernPity', 'claimedQuests', 'dailyQuests', 'profileSeal',
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
@@ -143,7 +144,8 @@ service cloud.firestore {
           'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
           'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
           'wallTraps', 'inventory', 'forgedGear',
-          'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes', 'claimedQuests', 'dailyQuests',
+          'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes',
+          'heroCards', 'heroStars', 'tavernPity', 'claimedQuests', 'dailyQuests', 'profileSeal',
           'createdAt', 'updatedAt'
         ])
         && data.uid is string
@@ -178,11 +180,15 @@ service cloud.firestore {
         && data.buildingLevels is map && data.buildingLevels.size() <= 20
         && data.buildingLayout is map && data.buildingLayout.size() <= 20
         && data.researchLevels is map && data.researchLevels.size() <= 12
-        && data.unlockedHeroes is list && data.unlockedHeroes.size() <= 9
+        && data.unlockedHeroes is list && data.unlockedHeroes.size() <= 15
         && (data.unlockedHeroes.size() == 0 || data.unlockedHeroes[0] is string)
+        && data.heroCards is map && data.heroCards.size() <= 15
+        && data.heroStars is map && data.heroStars.size() <= 15
+        && data.tavernPity is int && data.tavernPity >= 0 && data.tavernPity <= 20
         && data.claimedQuests is list && data.claimedQuests.size() <= 20
         && (data.claimedQuests.size() == 0 || data.claimedQuests[0] is string)
         && isValidDailyQuestsMap(data.dailyQuests)
+        && data.profileSeal is string && data.profileSeal.size() <= 128
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -277,7 +283,8 @@ service cloud.firestore {
               'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
               'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
               'wallTraps', 'inventory', 'forgedGear',
-              'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes', 'claimedQuests', 'dailyQuests',
+              'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes',
+              'heroCards', 'heroStars', 'tavernPity', 'claimedQuests', 'dailyQuests', 'profileSeal',
               'createdAt', 'updatedAt'
             ])
             && incoming().diff(existing()).changedKeys().hasOnly([
@@ -287,7 +294,8 @@ service cloud.firestore {
               'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
               'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
               'wallTraps', 'inventory', 'forgedGear',
-              'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes', 'claimedQuests', 'dailyQuests',
+              'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes',
+              'heroCards', 'heroStars', 'tavernPity', 'claimedQuests', 'dailyQuests', 'profileSeal',
               'createdAt', 'updatedAt'
             ])
           )
