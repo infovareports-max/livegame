@@ -80,7 +80,7 @@ export function Citadel3DScene({
     renderer.toneMappingExposure = 1.15;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
@@ -451,7 +451,8 @@ export function Citadel3DScene({
     });
     ro.observe(container);
 
-    const clock = new THREE.Clock();
+    const timer = new THREE.Timer();
+    timer.connect(document);
     const zoomVec = new THREE.Vector3();
     let frameId = 0;
     let disposed = false;
@@ -475,8 +476,9 @@ export function Citadel3DScene({
 
     const tick = () => {
       if (disposed) return;
-      const delta = Math.min(0.1, clock.getDelta());
-      const elapsed = clock.elapsedTime;
+      timer.update();
+      const delta = Math.min(0.1, timer.getDelta());
+      const elapsed = timer.getElapsed();
       shaderTimeUniform.value = elapsed;
 
       syncTriggerRef.current?.();
@@ -556,6 +558,7 @@ export function Citadel3DScene({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       ro.disconnect();
+      timer.dispose();
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);

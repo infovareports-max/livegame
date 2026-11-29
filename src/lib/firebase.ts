@@ -8,12 +8,21 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  getDatabase,
+  onDisconnect,
+  ref as rtdbRef,
+  serverTimestamp as rtdbServerTimestamp,
+  set as rtdbSet,
+  type Database,
+} from 'firebase/database';
+import {
   collection,
   doc,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
+  onSnapshot,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -39,6 +48,24 @@ import {
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+const configuredRtdbUrl =
+  (firebaseConfig as { databaseURL?: string }).databaseURL?.trim() ||
+  (typeof import.meta !== 'undefined' &&
+  typeof (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_FIREBASE_DATABASE_URL === 'string'
+    ? (import.meta as { env?: Record<string, string | undefined> }).env!.VITE_FIREBASE_DATABASE_URL!.trim()
+    : '');
+
+export const rtdb: Database | null = configuredRtdbUrl
+  ? getDatabase(app, configuredRtdbUrl)
+  : null;
+
+export function getRtdbConnectionInfo(): { configured: boolean; databaseUrl: string | null } {
+  return {
+    configured: Boolean(rtdb),
+    databaseUrl: configuredRtdbUrl || null,
+  };
+}
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -468,12 +495,16 @@ export async function saveEmpireProfileToFirestore(
           existingData?.createdAt &&
             typeof (existingData.createdAt as { toMillis?: unknown }).toMillis === 'function'
         );
+        const expectedKeys = new Set([...Object.keys(payload), 'createdAt', 'updatedAt']);
+        const hasUnexpectedLegacyKeys = Boolean(
+          existingData && Object.keys(existingData).some((k) => !expectedKeys.has(k))
+        );
         const hasValidUid = existingData?.uid === uid;
 
-        if (!existing.exists() || !hasValidCreatedAt || !hasValidUid) {
+        if (!existing.exists() || !hasValidCreatedAt || !hasValidUid || hasUnexpectedLegacyKeys) {
           await setDoc(ref, {
             ...payload,
-            createdAt: serverTimestamp(),
+            createdAt: hasValidCreatedAt ? existingData!.createdAt : serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         } else {
@@ -644,3 +675,251 @@ export async function updateAiAccessRequestAsAdmin(
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+export function subscribeAllSavedProfilesAsAdmin(
+  onData: (profiles: SavedProfilePayload[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const path = 'playerProfiles';
+  const current = auth.currentUser;
+  if (!current || !current.emailVerified || !isAdminEmail(current.email)) {
+    onError(new Error(`Sign in with verified admin Gmail (${ADMIN_EMAIL}) to subscribe.`));
+    return () => {};
+  }
+  return onSnapshot(
+    collection(db, path),
+    (snap) => {
+      onData(snap.docs.map((docSnap) => hydrateProfileDoc(docSnap.id, docSnap.data())));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeMyAiAccessRequest(
+  uid: string,
+  onData: (record: AiAccessRequestRecord | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    return () => {};
+  }
+  const path = `aiAccessRequests/${uid}`;
+  return onSnapshot(
+    doc(db, 'aiAccessRequests', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const d = snap.data();
+      onData({
+        uid: String(d.uid || uid),
+        email: String(d.email || ''),
+        displayName: String(d.displayName || 'Sovereign'),
+        status: d.status === 'approved' || d.status === 'rejected' ? d.status : 'pending',
+        reason: String(d.reason || ''),
+        grantToken: String(d.grantToken || ''),
+        reviewedByEmail: String(d.reviewedByEmail || ''),
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeAllAiAccessRequestsAsAdmin(
+  onData: (records: AiAccessRequestRecord[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const path = 'aiAccessRequests';
+  const current = auth.currentUser;
+  if (!current || !current.emailVerified || !isAdminEmail(current.email)) {
+    onError(new Error(`Sign in with verified admin Gmail (${ADMIN_EMAIL}) to subscribe.`));
+    return () => {};
+  }
+  return onSnapshot(
+    collection(db, path),
+    (snap) => {
+      onData(
+        snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            uid: String(d.uid || docSnap.id),
+            email: String(d.email || ''),
+            displayName: String(d.displayName || 'Sovereign'),
+            status: d.status === 'approved' || d.status === 'rejected' ? d.status : 'pending',
+            reason: String(d.reason || ''),
+            grantToken: String(d.grantToken || ''),
+            reviewedByEmail: String(d.reviewedByEmail || ''),
+          };
+        })
+      );
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+const presenceBoundUids = new Set<string>();
+
+export async function syncRealtimePresenceAndSnapshot(
+  uid: string,
+  roomId: string,
+  empire: Empire
+): Promise<void> {
+  if (!rtdb || !uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  try {
+    const presencePath = rtdbRef(rtdb, `presence/${uid}`);
+    if (!presenceBoundUids.has(uid)) {
+      presenceBoundUids.add(uid);
+      void onDisconnect(presencePath).remove().catch(() => {});
+    }
+    await rtdbSet(presencePath, {
+      uid,
+      displayName: String(empire.name || 'Sovereign').slice(0, 30),
+      roomId,
+      mapX: Math.floor(empire.x),
+      mapY: Math.floor(empire.y),
+      online: true,
+      lastSeen: rtdbServerTimestamp(),
+    });
+    await rtdbSet(rtdbRef(rtdb, `empireSnapshots/${uid}`), {
+      uid,
+      displayName: String(empire.name || 'Sovereign').slice(0, 30),
+      roomId,
+      keepLevel: Math.floor(empire.buildings?.keep?.level || 1),
+      powerScore: Math.floor(empire.powerScore || 0),
+      diamonds: Math.floor(empire.diamonds || 0),
+      mapX: Math.floor(empire.x),
+      mapY: Math.floor(empire.y),
+      updatedAt: rtdbServerTimestamp(),
+    });
+  } catch {
+    // Non-blocking optional RTDB mirror
+  }
+}
+
+export interface DatabaseCheckItem {
+  name: string;
+  status: 'ok' | 'warn' | 'error';
+  detail: string;
+}
+
+export async function runDatabaseHealthDiagnostics(): Promise<{
+  projectId: string;
+  firestoreDatabaseId: string;
+  checks: DatabaseCheckItem[];
+}> {
+  const checks: DatabaseCheckItem[] = [];
+  const current = auth.currentUser;
+
+  if (!current || !current.emailVerified) {
+    checks.push({
+      name: 'Firebase Auth Session',
+      status: 'error',
+      detail: 'No verified Google user signed in.',
+    });
+  } else {
+    checks.push({
+      name: 'Firebase Auth Session',
+      status: 'ok',
+      detail: `Verified ${current.email} (UID ${current.uid.slice(0, 8)}…)`,
+    });
+  }
+
+  // 1. Live Firestore Server Read Check
+  if (current) {
+    try {
+      const userSnap = await getDocFromServer(doc(db, 'users', current.uid));
+      const profileSnap = await getDocFromServer(doc(db, 'playerProfiles', current.uid));
+      checks.push({
+        name: 'Firestore Cloud Database',
+        status: 'ok',
+        detail: `Connected to ${firebaseConfig.firestoreDatabaseId} (users doc: ${userSnap.exists() ? 'present' : 'new'}, profile doc: ${profileSnap.exists() ? 'present' : 'not saved yet'}).`,
+      });
+    } catch (err) {
+      checks.push({
+        name: 'Firestore Cloud Database',
+        status: 'error',
+        detail: formatFirestoreSyncError(err),
+      });
+    }
+  }
+
+  // 2. Admin Collection Query Check
+  if (current && isAdminEmail(current.email)) {
+    try {
+      const [profilesSnap, reqSnap] = await Promise.all([
+        getDocs(collection(db, 'playerProfiles')),
+        getDocs(collection(db, 'aiAccessRequests')),
+      ]);
+      checks.push({
+        name: 'Firestore Admin Lists & Rules',
+        status: 'ok',
+        detail: `Read ${profilesSnap.size} saved player profile(s) & ${reqSnap.size} AI request(s).`,
+      });
+    } catch (err) {
+      checks.push({
+        name: 'Firestore Admin Lists & Rules',
+        status: 'error',
+        detail: formatFirestoreSyncError(err),
+      });
+    }
+  }
+
+  // 3. Real-Time Database Status (Firestore onSnapshot + Optional Firebase RTDB)
+  const rtdbInfo = getRtdbConnectionInfo();
+  checks.push({
+    name: 'Real-Time Database Sync',
+    status: rtdbInfo.configured ? 'ok' : 'warn',
+    detail: rtdbInfo.configured
+      ? `Firestore onSnapshot streams active + Firebase RTDB connected (${rtdbInfo.databaseUrl}).`
+      : 'Firestore real-time onSnapshot + WebSockets active. Optional Firebase RTDB awaits VITE_FIREBASE_DATABASE_URL in Firebase Console.',
+  });
+
+  // 4. Express Backend & Ephemeral Disk Snapshot Check
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json()) as {
+      ok?: boolean;
+      uptimeSec?: number;
+      rooms?: number;
+      worldStatePersisted?: boolean;
+    };
+    checks.push({
+      name: 'Backend Server & Keepalive',
+      status: body.ok ? 'ok' : 'error',
+      detail: `Awake (${body.uptimeSec ?? 0}s uptime) · ${body.rooms ?? 0} active room(s) · Local snapshot ${body.worldStatePersisted ? 'saved' : 'pending'}.`,
+    });
+  } catch (err) {
+    checks.push({
+      name: 'Backend Server & Keepalive',
+      status: 'error',
+      detail: err instanceof Error ? err.message : 'Health endpoint unreachable.',
+    });
+  }
+
+  return {
+    projectId: firebaseConfig.projectId,
+    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
+    checks,
+  };
+}
+

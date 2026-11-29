@@ -33,6 +33,7 @@ import {
   getFreshIdToken,
   isAdminEmail,
   saveEmpireProfileToFirestore,
+  syncRealtimePresenceAndSnapshot,
   watchAuthState,
 } from './lib/firebase';
 import { totalTroops } from './shared/gameTypes';
@@ -131,6 +132,7 @@ export default function App() {
     }
     try {
       await saveEmpireProfileToFirestore(cur.uid, cur.roomId, cur.empire);
+      void syncRealtimePresenceAndSnapshot(cur.uid, cur.roomId, cur.empire);
       if (mountedRef.current) {
         setCloudSyncStatus('synced');
         setCloudSyncError(null);

@@ -219,7 +219,7 @@ export function WorldMapCanvas({
     renderer.toneMappingExposure = 1.12;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
@@ -1051,7 +1051,8 @@ export function WorldMapCanvas({
     ro.observe(container);
 
     // Animation Loop + Software WebGL Fence Pacing
-    const clock = new THREE.Clock();
+    const timer = new THREE.Timer();
+    timer.connect(document);
     let frameId = 0;
     let disposed = false;
 
@@ -1074,8 +1075,9 @@ export function WorldMapCanvas({
 
     const tick = () => {
       if (disposed) return;
-      const delta = Math.min(0.1, clock.getDelta());
-      const elapsed = clock.elapsedTime;
+      timer.update();
+      const delta = Math.min(0.1, timer.getDelta());
+      const elapsed = timer.getElapsed();
       const now = Date.now();
       shaderTimeUniform.value = elapsed;
 
@@ -1292,6 +1294,7 @@ export function WorldMapCanvas({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       ro.disconnect();
+      timer.dispose();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);

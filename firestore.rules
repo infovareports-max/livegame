@@ -270,7 +270,17 @@ service cloud.firestore {
           isAdmin()
           || (
             isOwner(userId)
-            && incoming().diff(existing()).affectedKeys().hasOnly([
+            && incoming().diff(existing()).addedKeys().hasOnly([
+              'uid', 'displayName', 'bannerColor', 'roomId', 'empireClass',
+              'mapX', 'mapY', 'keepLevel', 'powerScore', 'kills',
+              'diamonds', 'starterDiamondsGranted', 'shieldUntil',
+              'scrolls', 'crystals', 'medals', 'relicShards', 'honorPoints', 'bossDamageTotal',
+              'dragonLevel', 'dragonAspect', 'resources', 'troops', 'woundedTroops',
+              'wallTraps', 'inventory', 'forgedGear',
+              'buildingLevels', 'buildingLayout', 'researchLevels', 'unlockedHeroes', 'claimedQuests', 'dailyQuests',
+              'createdAt', 'updatedAt'
+            ])
+            && incoming().diff(existing()).changedKeys().hasOnly([
               'uid', 'displayName', 'bannerColor', 'roomId', 'empireClass',
               'mapX', 'mapY', 'keepLevel', 'powerScore', 'kills',
               'diamonds', 'starterDiamondsGranted', 'shieldUntil',

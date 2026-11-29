@@ -23,10 +23,14 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
+  type DatabaseCheckItem,
   getFreshIdToken,
   isAdminEmail,
   listAllAiAccessRequestsAsAdmin,
   listAllSavedProfilesAsAdmin,
+  runDatabaseHealthDiagnostics,
+  subscribeAllAiAccessRequestsAsAdmin,
+  subscribeAllSavedProfilesAsAdmin,
   updateAiAccessRequestAsAdmin,
 } from '../lib/firebase';
 import {
@@ -122,10 +126,16 @@ export function AdminPanelView({
   const [aiBriefing, setAiBriefing] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
 
-  // Firestore Saved Profiles
+  // Firestore Saved Profiles & Diagnostics
   const [firestoreProfiles, setFirestoreProfiles] = useState<SavedProfilePayload[]>([]);
   const [firestoreLoading, setFirestoreLoading] = useState(false);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagResult, setDiagResult] = useState<{
+    projectId: string;
+    firestoreDatabaseId: string;
+    checks: DatabaseCheckItem[];
+  } | null>(null);
 
   // AI Unlock Requests Queue
   const [aiRequests, setAiRequests] = useState<AiAccessRequestRecord[]>([]);
@@ -214,14 +224,52 @@ export function AdminPanelView({
     }
   }, [isVerifiedAdminGmail]);
 
+  const runDiagnostics = useCallback(async () => {
+    setDiagLoading(true);
+    try {
+      const report = await runDatabaseHealthDiagnostics();
+      setDiagResult(report);
+    } finally {
+      setDiagLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!isVerifiedAdminGmail) return;
     if (subTab === 'firestore') {
-      void loadFirestoreProfiles();
-    } else if (subTab === 'ai_requests') {
-      void loadAiRequests();
+      setFirestoreLoading(true);
+      setFirestoreError(null);
+      void runDiagnostics();
+      const unsub = subscribeAllSavedProfilesAsAdmin(
+        (profiles) => {
+          setFirestoreProfiles(profiles);
+          setFirestoreLoading(false);
+          setFirestoreError(null);
+        },
+        (err) => {
+          setFirestoreError(err.message);
+          setFirestoreLoading(false);
+        }
+      );
+      return () => unsub();
     }
-  }, [isVerifiedAdminGmail, subTab, loadFirestoreProfiles, loadAiRequests]);
+    if (subTab === 'ai_requests') {
+      setAiRequestsLoading(true);
+      setAiRequestsError(null);
+      const unsub = subscribeAllAiAccessRequestsAsAdmin(
+        (rows) => {
+          setAiRequests(rows);
+          setAiRequestsLoading(false);
+          setAiRequestsError(null);
+        },
+        (err) => {
+          setAiRequestsError(err.message);
+          setAiRequestsLoading(false);
+        }
+      );
+      return () => unsub();
+    }
+  }, [isVerifiedAdminGmail, subTab, runDiagnostics]);
 
   const applyMutation = async (
     targetEmpireId: string,
@@ -675,17 +723,59 @@ export function AdminPanelView({
             <div className="p-4 space-y-3 max-h-[540px] overflow-y-auto">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-[#10B981] font-medium">
-                  Verified Admin Session ({authUser?.email})
+                  Live Firestore Stream · Verified Admin ({authUser?.email})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void loadFirestoreProfiles()}
-                  className="px-2.5 py-1 rounded bg-[#0B0D12] border border-white/15 text-[11px] text-[#ECE6D8] hover:border-[#D4AF37] flex items-center gap-1 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3 h-3 ${firestoreLoading ? 'animate-spin' : ''}`} />
-                  Reload
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void runDiagnostics()}
+                    className="px-2.5 py-1 rounded bg-[#0B0D12] border border-[#38BDF8]/40 text-[11px] text-[#38BDF8] hover:border-[#38BDF8] flex items-center gap-1 cursor-pointer"
+                  >
+                    <Database className="w-3 h-3" />
+                    Test Connections
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadFirestoreProfiles()}
+                    className="px-2.5 py-1 rounded bg-[#0B0D12] border border-white/15 text-[11px] text-[#ECE6D8] hover:border-[#D4AF37] flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${firestoreLoading ? 'animate-spin' : ''}`} />
+                    Reload
+                  </button>
+                </div>
               </div>
+
+              {diagResult && (
+                <div className="p-3 rounded-lg bg-[#0B0D12] border border-[#D4AF37]/25 space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-[#ECE6D8]">
+                      Central Database Health ({diagResult.projectId})
+                    </span>
+                    {diagLoading && <Loader2 className="w-3 h-3 animate-spin text-[#D4AF37]" />}
+                  </div>
+                  <div className="space-y-1.5">
+                    {diagResult.checks.map((c) => (
+                      <div key={c.name} className="flex items-start gap-2 text-[11px]">
+                        <span
+                          className={`mt-0.5 font-semibold shrink-0 ${
+                            c.status === 'ok'
+                              ? 'text-[#10B981]'
+                              : c.status === 'warn'
+                                ? 'text-[#F59E0B]'
+                                : 'text-[#FCA5A5]'
+                          }`}
+                        >
+                          [{c.status.toUpperCase()}]
+                        </span>
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[#ECE6D8]">{c.name}: </span>
+                          <span className="text-[#989EA9] break-words">{c.detail}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {firestoreLoading && (
                 <p className="text-xs text-[#989EA9] flex items-center gap-2">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

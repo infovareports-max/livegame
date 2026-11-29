@@ -132,6 +132,7 @@ async function requireAdminUser(
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
 
   const server = http.createServer(app);
@@ -220,10 +221,27 @@ async function startServer() {
   process.once('SIGTERM', flushAndExit);
   process.once('SIGINT', flushAndExit);
 
-  // Public Health & Room Discovery
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: engine.getRoomSummaries().length });
-  });
+  // Public Health & Room Discovery (uncached for Cloudflare Cron Keepalive + Render health checks)
+  const handleHealth = (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    if (req.method === 'HEAD') {
+      res.status(200).end();
+      return;
+    }
+    res.json({
+      ok: true,
+      status: 'awake',
+      uptimeSec: Math.round(process.uptime()),
+      rooms: engine.getRoomSummaries().length,
+      worldStatePersisted: fs.existsSync(worldStatePath),
+      firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
+      timestamp: new Date().toISOString(),
+    });
+  };
+  app.get('/api/health', handleHealth);
+  app.head('/api/health', handleHealth);
 
   app.get('/api/rooms', (_req, res) => {
     res.json({ rooms: engine.getRoomSummaries() });

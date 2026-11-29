@@ -16,6 +16,7 @@ import {
   getFreshIdToken,
   getMyAiAccessRequest,
   submitAiAccessRequest,
+  subscribeMyAiAccessRequest,
 } from '../lib/firebase';
 import { ADMIN_EMAIL, type AiAccessRequestRecord } from '../shared/gameTypes';
 
@@ -73,8 +74,25 @@ export function AiAdvisorModal({
   }, [authUser.uid, isAdminUser]);
 
   useEffect(() => {
-    void loadAccessStatus();
-  }, [loadAccessStatus]);
+    if (isAdminUser) {
+      setCheckingAccess(false);
+      return;
+    }
+    setCheckingAccess(true);
+    setError(null);
+    const unsub = subscribeMyAiAccessRequest(
+      authUser.uid,
+      (rec) => {
+        setAccessRecord(rec);
+        setCheckingAccess(false);
+      },
+      () => {
+        setError('Could not verify AI Tactician approval status.');
+        setCheckingAccess(false);
+      }
+    );
+    return () => unsub();
+  }, [authUser.uid, isAdminUser]);
 
   const isUnlocked =
     isAdminUser || Boolean(accessRecord?.status === 'approved' && accessRecord.grantToken);
